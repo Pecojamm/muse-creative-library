@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/assets/muse-icon.png" alt="Muse Icon" width="120" />
+</p>
+
 # 🚀 **Muse Creative Library** ✨
 
 > 🎬 收集灵感，理解内容，让每一份创意都能被快速找到。
