@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="public/assets/muse-icon.png" alt="Muse Icon" width="120" />
+  <img src="public/assets/muse-icon.svg" alt="Muse Icon" width="120" />
 </p>
 
 # 🚀 **Muse Creative Library** ✨
