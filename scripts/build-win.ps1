@@ -16,14 +16,21 @@
 #   4. Manually stage app files into resources\app (dist / electron /
 #      package.json / node_modules/jszip), drop default_app.asar,
 #      rename electron.exe -> Muse.exe
-#   5. electron-builder --win nsis --prepackaged to emit the installer
+#  5. electron-builder --win nsis --prepackaged to emit the installer
+
+param(
+  [ValidateSet('minor', 'patch')]
+  [string]$ReleaseType = 'minor'
+)
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Resolve-Path "$PSScriptRoot\..")
 
-Write-Host "[1/5] bump version + vite build..."
-node scripts/bump-version.mjs
+Write-Host "[1/5] bump version ($ReleaseType) + vite build..."
+node scripts/bump-version.mjs $ReleaseType
+if ($LASTEXITCODE -ne 0) { throw 'version bump failed' }
 npm run build
+if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
 
 $release = Join-Path (Get-Location) 'release'
 if (Test-Path $release) { Remove-Item $release -Recurse -Force }
@@ -56,9 +63,8 @@ New-Item -ItemType Directory -Path $appDir -Force | Out-Null
 Copy-Item 'dist' (Join-Path $appDir 'dist') -Recurse
 Copy-Item 'electron' (Join-Path $appDir 'electron') -Recurse
 Copy-Item 'package.json' (Join-Path $appDir 'package.json')
-New-Item -ItemType Directory -Path (Join-Path $appDir 'node_modules') -Force | Out-Null
-Copy-Item 'node_modules/jszip' (Join-Path $appDir 'node_modules/jszip') -Recurse
-Copy-Item 'node_modules/electron-updater' (Join-Path $appDir 'node_modules/electron-updater') -Recurse
+node scripts/stage-runtime-deps.cjs $appDir
+if ($LASTEXITCODE -ne 0) { throw 'runtime dependency staging failed' }
 @"
 provider: github
 owner: Pecojamm

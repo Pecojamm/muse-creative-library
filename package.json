@@ -1,7 +1,7 @@
 {
   "name": "muse-creative-library",
   "productName": "Muse",
-  "version": "2.9.0",
+  "version": "2.9.1",
   "private": true,
   "description": "Muse 创意素材库 - Made By PecoXu",
   "main": "electron/main.cjs",
