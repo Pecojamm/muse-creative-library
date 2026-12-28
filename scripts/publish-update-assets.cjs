@@ -33,8 +33,9 @@ function token() {
 
 async function request(url, options = {}) {
   const response = await fetch(url, options)
-  const data = await response.json()
-  if (!response.ok) throw new Error(`${response.status}: ${data.message || 'GitHub 请求失败'}`)
+  const text = await response.text()
+  const data = text ? JSON.parse(text) : null
+  if (!response.ok) throw new Error(`${response.status}: ${data?.message || 'GitHub 请求失败'}`)
   return data
 }
 
