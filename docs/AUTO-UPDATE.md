@@ -12,8 +12,8 @@ macOS 的自动替换安装要求 Apple Developer ID 签名。当前未签名 DM
 
 ## 发布新版本
 
-1. 提高 `package.json` 的版本号；运行 `npm run verify` 和 `npm run electron:dist`。Windows 脚本默认自动增加 patch 版本。
-2. 在 GitHub 创建同名正式 Release，例如 `v2.9.0`，填写更新日志并正式发布。
+1. 提高 `package.json` 的版本号；运行 `npm run verify` 和 `npm run electron:dist`。Windows 脚本默认递增 minor 版本，紧急修复可运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1 -ReleaseType patch`。
+2. 在 GitHub 创建同名正式 Release，例如 `v2.9.1`，填写更新日志并正式发布。
 3. 将 Windows、macOS 安装包放入 `release/`，运行：
 
    ```powershell
@@ -22,13 +22,14 @@ macOS 的自动替换安装要求 Apple Developer ID 签名。当前未签名 DM
 
 脚本使用本机 Git Credential Manager 的 GitHub 凭据，也可以使用环境变量 `GITHUB_TOKEN`。它只更新指定版本 Release 的附件，不提交当前源码。
 
-Windows 必须上传以下三项，缺一不可：
+Release 的 Assets 只保留以下四项：
 
 - `Muse Setup <版本>.exe`
-- `Muse Setup <版本>.exe.blockmap`
 - `latest.yml`
+- `Muse-<版本>-universal.dmg`
+- `latest-mac.yml`
 
-macOS 如提供更新包，应同时上传 DMG、DMG.blockmap 和 `latest-mac.yml`。发布过程若使用临时构建目录，须将 macOS 产物和清单一并复制回 `release/`，再运行上传脚本。
+不上传 blockmap；更新客户端会直接下载完整安装包。发布过程若使用临时构建目录，须将 macOS 产物和清单一并复制回 `release/`，再运行上传脚本。
 
 `latest.yml` 中的版本、文件名和 SHA-512 由 electron-builder 生成，不要手工编辑。发布后再修改附件时，应重新构建完整安装包并重新上传上述整套文件。
 
