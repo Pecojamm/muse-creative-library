@@ -86,6 +86,57 @@ export async function deleteView(id) {
   return db.del(STORES.VIEWS, id)
 }
 
+/* ------------------------------ 默认标签配置 ------------------------------ */
+/* 每个 chips 字段可指定一个默认标签（也可不指定）：
+ *   { "dimKey.fieldKey": "标签值" } —— 新建素材时自动预填。
+ * 存 META 区，并纳入资产库快照（muse-library.json），重装后随恢复一起回来。
+ */
+
+export async function getDefaultTags() {
+  const row = await db.get(STORES.META, 'defaultTags')
+  return row && row.value && typeof row.value === 'object' ? row.value : {}
+}
+
+export async function setDefaultTags(map) {
+  await db.put(STORES.META, { key: 'defaultTags', value: map || {} })
+  return getDefaultTags()
+}
+
+/* --------------------------- 自定义分类（Schema 扩展） --------------------------- */
+/* 用户自定义的一级/二级分类定义，存 META 区：
+ *   { dimensions: [...], fieldExtensions: { dimKey: [field...] }, colorOverrides: { dimKey: '#xxx' } }
+ * 启动时 merge 进 filterSchema（见 filterSchema.applyCustomSchema），
+ * 筛选栏 / 入库问卷 / 素材护照三处自动生效，符合 Schema 驱动红线。
+ * 同时纳入资产库快照，重装后随恢复一起回来。
+ */
+
+export async function getCustomSchema() {
+  const row = await db.get(STORES.META, 'customSchema')
+  const v = row && row.value && typeof row.value === 'object' ? row.value : {}
+  return {
+    dimensions: Array.isArray(v.dimensions) ? v.dimensions : [],
+    fieldExtensions: v.fieldExtensions && typeof v.fieldExtensions === 'object' ? v.fieldExtensions : {},
+    colorOverrides: v.colorOverrides && typeof v.colorOverrides === 'object' ? v.colorOverrides : {},
+    // 一级分类显示顺序（dimKey 数组）；未列出的维度保持内置默认顺序排在其后
+    dimensionOrder: Array.isArray(v.dimensionOrder) ? v.dimensionOrder : []
+  }
+}
+
+export async function setCustomSchema(custom) {
+  const safe = custom && typeof custom === 'object' ? custom : {}
+  await db.put(STORES.META, { key: 'customSchema', value: safe })
+  return getCustomSchema()
+}
+
+/** 删除一个 collection（自定义分类被移除时连带清理其选项集合） */
+export async function deleteCollection(name) {
+  await db.del(STORES.COLLECTIONS, name)
+}
+
+/* ------------------------------ 主题偏好 ------------------------------ */
+
+export { getTheme, setTheme, initTheme } from './themeService.js'
+
 /* ------------------------------ 初始化 ------------------------------ */
 
 /**
@@ -118,6 +169,8 @@ export async function resetAll() {
   await db.clear(STORES.META)
 }
 
+
+
 export default {
   getAllItems,
   getItem,
@@ -130,6 +183,11 @@ export default {
   getAllViews,
   saveView,
   deleteView,
+  getDefaultTags,
+  setDefaultTags,
+  getCustomSchema,
+  setCustomSchema,
+  deleteCollection,
   ensureInitialized,
   resetAll
 }

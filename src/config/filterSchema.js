@@ -29,9 +29,9 @@ export const filterSchema = {
       label: '归属',
       color: '#7F77DD',
       fields: [
-        { key: 'game', label: '游戏', widget: 'chips', multi: false, collection: 'games' },
-        { key: 'side', label: '己方/竞品', widget: 'chips', multi: false, options: ['己方', '竞品'] },
-        { key: 'season', label: '赛季口径', widget: 'chips', multi: false, collection: 'seasons' }
+        { key: 'game', label: '游戏 / IP', widget: 'chips', multi: true, collection: 'games' },
+        { key: 'side', label: '己方/竞品', widget: 'chips', multi: true, options: ['己方', '竞品'] },
+        { key: 'season', label: '赛季口径', widget: 'chips', multi: true, collection: 'seasons' }
       ]
     },
     {
@@ -62,8 +62,8 @@ export const filterSchema = {
         { key: 'type', label: '素材类型', widget: 'chips', multi: false, options: ['image', 'video', 'link', 'text'] },
         { key: 'hook', label: '钩子类型', widget: 'chips', multi: true, collection: 'hooks' },
         { key: 'selling', label: '卖点', widget: 'chips', multi: true, collection: 'sellings' },
-        { key: 'cta', label: 'CTA', widget: 'chips', multi: false, collection: 'ctas' },
-        { key: 'reusable', label: '可复用度', widget: 'chips', multi: false, options: ['高', '中', '低'] }
+        { key: 'cta', label: 'CTA', widget: 'chips', multi: true, collection: 'ctas' },
+        { key: 'reusable', label: '可复用度', widget: 'chips', multi: true, options: ['高', '中', '低'] }
       ]
     },
     {
@@ -72,7 +72,7 @@ export const filterSchema = {
       color: '#639922',
       fields: [
         { key: 'platform', label: '投放平台', widget: 'chips', multi: true, collection: 'platforms' },
-        { key: 'perf', label: '效果分级', widget: 'chips', multi: false, options: ['爆款', '达标', '一般', '已淘汰'] },
+        { key: 'perf', label: '效果分级', widget: 'chips', multi: true, options: ['爆款', '达标', '一般', '已淘汰'] },
         { key: 'metrics', label: '核心数据', widget: 'keyvalue', multi: false },
         { key: 'learning', label: '迭代结论', widget: 'textarea', multi: false }
       ]
@@ -144,6 +144,80 @@ export function getWizardSteps(schema = filterSchema) {
     color: dim.color,
     fields: dim.fields
   }))
+}
+
+/* --------------------------- 自定义分类扩展（用户可增删） --------------------------- */
+/* 内置维度/字段永远保留；用户自定义的维度（一级）与字段（二级）以 custom:true 标记，
+ * 持久化在 storageService 的 customSchema 中，启动时由 store.init 调用
+ * applyCustomSchema 合并进本 Schema——筛选栏 / 问卷 / 护照自动生效，零写死。
+ */
+
+// 记录内置维度的原始定义（颜色/字段），用于 merge 前复位，保证幂等
+const builtinSnapshot = filterSchema.dimensions.map((dim) => ({
+  key: dim.key,
+  color: dim.color,
+  fieldKeys: dim.fields.map((f) => f.key)
+}))
+
+/**
+ * 把用户自定义分类合并进 filterSchema（幂等：可重复调用）。
+ * @param {{dimensions?: Array, fieldExtensions?: Object, colorOverrides?: Object}} custom
+ */
+export function applyCustomSchema(custom = {}) {
+  const { dimensions = [], fieldExtensions = {}, colorOverrides = {}, dimensionOrder = [] } = custom
+
+  // 1. 复位：移除上次 merge 进来的自定义维度/字段，恢复内置维度原始颜色
+  filterSchema.dimensions = filterSchema.dimensions.filter((d) => !d.custom)
+  filterSchema.dimensions.forEach((dim) => {
+    const builtin = builtinSnapshot.find((b) => b.key === dim.key)
+    if (builtin) {
+      dim.color = builtin.color
+      dim.fields = dim.fields.filter((f) => builtin.fieldKeys.includes(f.key))
+    }
+  })
+
+  // 2. 应用内置维度颜色覆盖（用户指定一级大标题颜色）
+  filterSchema.dimensions.forEach((dim) => {
+    if (colorOverrides[dim.key]) dim.color = colorOverrides[dim.key]
+  })
+
+  // 3. 追加挂在内置维度下的自定义二级字段
+  filterSchema.dimensions.forEach((dim) => {
+    const extra = fieldExtensions[dim.key]
+    if (Array.isArray(extra)) {
+      extra.forEach((field) => {
+        if (!dim.fields.some((f) => f.key === field.key)) {
+          dim.fields.push({ ...field, custom: true })
+        }
+      })
+    }
+  })
+
+  // 4. 追加用户自定义一级维度（连带其二级字段）
+  dimensions.forEach((dim) => {
+    if (!dim || !dim.key) return
+    const color = colorOverrides[dim.key] || dim.color || '#808080'
+    filterSchema.dimensions.push({
+      ...dim,
+      color,
+      custom: true,
+      fields: Array.isArray(dim.fields) ? dim.fields.map((f) => ({ ...f, custom: true })) : []
+    })
+  })
+
+  // 5. 应用一级分类自定义顺序：dimensionOrder 中列出的按序排前，未列出的保持当前相对顺序排后。
+  //    Schema 顺序即筛选栏 / 入库问卷 / 素材护照 / 标签管理的统一顺序。
+  if (Array.isArray(dimensionOrder) && dimensionOrder.length > 0) {
+    const rank = new Map(dimensionOrder.map((key, idx) => [key, idx]))
+    filterSchema.dimensions = filterSchema.dimensions
+      .map((dim, idx) => ({ dim, idx }))
+      .sort((a, b) => {
+        const ra = rank.has(a.dim.key) ? rank.get(a.dim.key) : dimensionOrder.length + a.idx
+        const rb = rank.has(b.dim.key) ? rank.get(b.dim.key) : dimensionOrder.length + b.idx
+        return ra - rb
+      })
+      .map((entry) => entry.dim)
+  }
 }
 
 export default filterSchema

@@ -45,9 +45,9 @@ export function createEmptyAttributes(schema = filterSchema) {
 function emptyContentByType(type) {
   switch (type) {
     case 'image':
-      return { src: '', width: 0, height: 0, palette: [] }
+      return { src: '', width: 0, height: 0, palette: [], localPath: '' }
     case 'video':
-      return { src: '', poster: '', duration: 0 }
+      return { src: '', poster: '', duration: 0, localPath: '' }
     case 'link':
       return { url: '', favicon: '', cover: '', siteName: '', excerpt: '' }
     case 'text':
@@ -66,7 +66,7 @@ export function createItem(init = {}) {
   const type = init.type || 'image'
   // 用空 attributes 打底，再深合并传入的 attributes（保证结构完整、缺维度自动补空）
   const attributes = mergeAttributes(createEmptyAttributes(), init.attributes || {})
-  return {
+  const item = {
     id: init.id || genId(),
     type,
     title: init.title ?? '',
@@ -77,6 +77,19 @@ export function createItem(init = {}) {
     createdAt: init.createdAt || now,
     updatedAt: init.updatedAt || now,
     draft: init.draft ?? false // §5 存草稿标记
+  }
+  // 脱离响应式：入库前的 init 常来自 Vue 的 reactive/ref（如向导表单 form.value），
+  // 其嵌套字段仍是响应式 Proxy，IndexedDB 结构化克隆无法识别会直接报错
+  // "could not be cloned"。这里用 JSON 序列化兜底转成纯净可克隆的普通对象。
+  return toPlainClonable(item)
+}
+
+/** 转成结构化克隆安全的纯净对象：剥离 Vue 响应式 Proxy / 函数等不可克隆的部分 */
+function toPlainClonable(value) {
+  try {
+    return JSON.parse(JSON.stringify(value))
+  } catch {
+    return value
   }
 }
 

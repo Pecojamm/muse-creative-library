@@ -18,7 +18,10 @@ import { useLibraryStore } from '../stores/libraryStore.js'
 const props = defineProps({
   field: { type: Object, required: true }, // { key,label,widget,multi,collection,options }
   modelValue: { default: null }, // 当前值：chips→数组/单值；keyvalue→对象；textarea→字符串
-  dotColor: { type: String, default: '' } // 维度点缀色
+  dotColor: { type: String, default: '' }, // 维度点缀色
+  // AI 报告中仅暂存新选项，待用户确认入库时再统一写入 collection
+  deferCollectionWrites: { type: Boolean, default: false },
+  allowAddOption: { type: Boolean, default: true }
 })
 const emit = defineEmits(['update:modelValue'])
 
@@ -54,7 +57,9 @@ async function confirmAddOption() {
     adding.value = false
     return
   }
-  if (props.field.collection) await store.addOptionTo(props.field.collection, v)
+  if (props.field.collection && !props.deferCollectionWrites) {
+    await store.addOptionTo(props.field.collection, v)
+  }
   // 选中新值
   if (props.field.multi) {
     const cur = Array.isArray(props.modelValue) ? props.modelValue : []
@@ -67,7 +72,7 @@ async function confirmAddOption() {
 }
 
 // 是否允许新增（仅 collection 型字段，固定枚举 options 不允许增）
-const canAddOption = computed(() => !!props.field.collection)
+const canAddOption = computed(() => !!props.field.collection && props.allowAddOption)
 
 /* ---------------------------- keyvalue ----------------------------- */
 const kvRows = computed(() => {
@@ -180,7 +185,7 @@ function onText(e) {
   padding: 4px 12px;
   font-size: var(--fs-meta);
   cursor: pointer;
-  transition: all var(--transition);
+  transition: background-color var(--transition), color var(--transition), border-color var(--transition);
 }
 .chip:hover {
   border-color: var(--text-secondary);

@@ -1,23 +1,92 @@
 {
   "name": "muse-creative-library",
-  "version": "0.1.0",
+  "productName": "Muse",
+  "version": "2.9.0",
   "private": true,
+  "description": "Muse 创意素材库 - Made By PecoXu",
+  "main": "electron/main.cjs",
   "type": "module",
-  "description": "Muse — 极简黑白灰、Schema 驱动的 FPS 买量创意灵感库（阶段1：数据层与配置）",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "icons": "node scripts/generate-icons.mjs",
+    "build": "npm run icons && vite build",
     "preview": "vite preview",
+    "electron:dev": "electron .",
+    "bump-version": "node scripts/bump-version.mjs",
+    "electron:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1",
+    "electron:dist": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
+    "jszip": "^3.10.1",
     "pinia": "^2.1.7",
     "vue": "^3.4.21"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.0.4",
     "canvas": "^3.2.3",
+    "docx": "^9.7.1",
+    "electron": "^43.2.0",
+    "electron-builder": "^26.15.3",
+    "esbuild": "^0.21.5",
     "fake-indexeddb": "^5.0.2",
     "vite": "^5.2.0"
+  },
+  "build": {
+    "appId": "com.pecoxu.muse",
+    "productName": "Muse",
+    "executableName": "Muse",
+    "copyright": "Copyright © 2026 PecoXu",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json",
+      "node_modules/jszip/**/*",
+      "node_modules/electron-updater/**/*"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Pecojamm",
+        "repo": "muse-creative-library",
+        "releaseType": "release"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/favicon.ico"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "public/icon.icns",
+      "category": "public.app-category.productivity"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Muse",
+      "deleteAppDataOnUninstall": false,
+      "include": "installer/installer.nsh"
+    }
   }
 }

@@ -16,6 +16,21 @@ import { getAttrValue, isUnlabeled } from '../models/Item.js'
 export const UNLABELED = '__UNLABELED__'
 
 /**
+ * 读取素材字段的可用标签值。
+ * 兼容早期 AI 入库可能产生的嵌套数组、空值及数字/布尔值，保证展示层始终拿到字符串。
+ */
+export function getItemTagValues(item, dimensionKey, fieldKey, unlabeled = '未标注') {
+  const flatten = (value) => {
+    if (Array.isArray(value)) return value.flatMap(flatten)
+    if (typeof value === 'string') return value.trim() ? [value.trim()] : []
+    if (typeof value === 'number' || typeof value === 'boolean') return [String(value)]
+    return []
+  }
+  const values = flatten(getAttrValue(item, dimensionKey, fieldKey))
+  return values.length ? values : [unlabeled]
+}
+
+/**
  * 筛选条件结构（criteria）：
  * {
  *   [dimensionKey]: {
@@ -100,6 +115,62 @@ export function summarize(filtered, criteria = {}) {
     })
   })
   return { total: filtered.length, usedConditions }
+}
+
+/**
+ * 统一解析顶部搜索：空格和中英文分号都可分隔关键词。
+ * 标签页用这些关键词做 OR 定位，素材搜索保留 AND 语义。
+ */
+export function parseSearchTerms(query = '') {
+  return [...new Set(
+    String(query)
+      .toLowerCase()
+      .split(/[;；\s]+/)
+      .map((term) => term.trim())
+      .filter(Boolean)
+  )]
+}
+
+/** 判断标签名是否命中任意一个搜索关键词。 */
+export function matchesAnySearchTerm(label, query = '') {
+  const normalized = String(label).toLowerCase()
+  const terms = parseSearchTerms(query)
+  return terms.length > 0 && terms.some((term) => normalized.includes(term))
+}
+
+/**
+ * 按关键词搜索素材：标题、来源、备注、文本 body、链接 URL、所有标签值。
+ * 多个关键词以空格或中英文分号分隔，全部命中才返回（AND 语义）。
+ * @param {Array} items 素材数组
+ * @param {string} query 搜索关键词
+ */
+export function searchItems(items, query = '') {
+  const terms = parseSearchTerms(query)
+  if (!terms.length) return [...items]
+  return items.filter((item) => {
+    const textParts = [
+      item.title,
+      item.source,
+      item.note,
+      item.content?.body,
+      item.content?.url,
+      item.content?.siteName
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase()
+
+    // 收集所有标签值
+    const tagParts = Object.values(item.attributes || {})
+      .flatMap((fields) => Object.values(fields || {}))
+      .flatMap((v) => (Array.isArray(v) ? v : [v]))
+      .filter((v) => v != null && String(v).trim() !== '')
+      .join(' ')
+      .toLowerCase()
+
+    const haystack = textParts + ' ' + tagParts
+    return terms.every((term) => haystack.includes(term))
+  })
 }
 
 export default { UNLABELED, filterItems, countOptions, countAllFields, summarize }

@@ -33,20 +33,38 @@ export const typographyTokens = {
   '--lh-title': '1.3' // 标题行高
 }
 
+// 间距阶梯（4/8/12/16/24px）—— 全站唯一间距来源，禁止组件内散写数值
+export const spacingTokens = {
+  '--space-1': '4px', // 最小间距：图标与文字、紧凑元素之间
+  '--space-2': '8px', // 小间距：标签/按钮内部、紧凑列表行间
+  '--space-3': '12px', // 中间距：卡片内边距、控件间距
+  '--space-4': '16px', // 常规间距：卡片间距、模块内间距
+  '--space-6': '24px' // 大间距：内容区左右留白、模块之间
+}
+
 // §1.2 留白 + §1.3 组件基调（圆角/阴影/动效）
 export const layoutTokens = {
-  '--gap-card': '16px', // 卡片间距
-  '--pad-content': '24px', // 内容区左右留白（≥24px）
+  '--gap-card': 'var(--space-4)', // 卡片间距
+  '--pad-content': 'var(--space-6)', // 内容区左右留白（≥24px）
+  '--pad-card': 'var(--space-3)', // 卡片统一内边距
   '--radius-card': '8px', // 卡片圆角
   '--radius-control': '6px', // 按钮/输入框圆角
-  '--shadow-hover': '0 4px 16px rgba(0,0,0,0.06)', // 仅悬停阴影，默认无阴影
-  '--transition': '175ms ease' // 150–200ms ease
+  '--control-height': '36px', // 按钮/输入框统一高度，保证顶部工具栏基线一致
+  '--board-col-width': '320px', // 看板列最小宽度
+  '--shadow-hover': '0 2px 8px rgba(0,0,0,0.05)', // 仅悬停阴影，克制、极淡
+  '--motion-fast': '140ms', // 按钮、芯片等即时反馈
+  '--motion-base': '180ms', // 视图、筛选和小组件切换
+  '--motion-slow': '240ms', // 弹层、抽屉等较大区域
+  '--ease-standard': 'cubic-bezier(0.2, 0, 0, 1)',
+  '--ease-emphasized': 'cubic-bezier(0.22, 1, 0.36, 1)',
+  '--transition': 'var(--motion-base) var(--ease-standard)' // 兼容既有组件的统一过渡
 }
 
 // 汇总为一份可直接注入 :root 的扁平 Token 表
 export const designTokens = {
   ...colorTokens,
   ...typographyTokens,
+  ...spacingTokens,
   ...layoutTokens
 }
 
