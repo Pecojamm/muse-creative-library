@@ -59,6 +59,12 @@ Copy-Item 'package.json' (Join-Path $appDir 'package.json')
 New-Item -ItemType Directory -Path (Join-Path $appDir 'node_modules') -Force | Out-Null
 Copy-Item 'node_modules/jszip' (Join-Path $appDir 'node_modules/jszip') -Recurse
 Copy-Item 'node_modules/electron-updater' (Join-Path $appDir 'node_modules/electron-updater') -Recurse
+@"
+provider: github
+owner: Pecojamm
+repo: muse-creative-library
+updaterCacheDirName: muse-creative-library-updater
+"@ | Set-Content -LiteralPath (Join-Path $res 'app-update.yml') -Encoding utf8
 
 $defAsar = Join-Path $res 'default_app.asar'
 if (Test-Path $defAsar) { Remove-Item $defAsar -Force }
