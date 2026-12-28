@@ -24,7 +24,7 @@ macOS 的自动替换安装要求 Apple Developer ID 签名。当前未签名 DM
 
 Release 的 Assets 只保留以下四项：
 
-- `Muse Setup <版本>.exe`
+- `Muse-Setup-<版本>.exe`
 - `latest.yml`
 - `Muse-<版本>-universal.dmg`
 - `latest-mac.yml`

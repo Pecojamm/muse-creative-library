@@ -13,8 +13,7 @@ import packageInfo from '../../package.json'
 import {
   updateState,
   checkForUpdates,
-  downloadUpdate,
-  openUpdateRelease
+  downloadUpdate
 } from '../services/updateService.js'
 import {
   DEFAULT_HUNYUAN_MODEL,
@@ -597,7 +596,6 @@ async function onImportFile(event) {
                 <button class="btn" :disabled="!updateState.supported || updateBusy" @click="updateButtonAction">
                   {{ updateButtonLabel }}
                 </button>
-                <button class="update-link" @click="openUpdateRelease">GitHub 更新日志 ↗</button>
               </div>
             </div>
             <dl class="about-meta">
@@ -1089,19 +1087,6 @@ async function onImportFile(event) {
   color: var(--text-secondary);
   font-size: var(--fs-meta);
   line-height: var(--lh-body);
-}
-.update-link {
-  flex: 1 0 100%;
-  justify-self: start;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text-secondary);
-  font-size: var(--fs-meta);
-  text-align: left;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
 }
 .about-main {
   min-width: 0;

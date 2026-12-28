@@ -65,7 +65,8 @@
           ]
         }
       ],
-      "icon": "public/favicon.ico"
+      "icon": "public/favicon.ico",
+      "artifactName": "Muse-Setup-${version}.${ext}"
     },
     "mac": {
       "target": [

@@ -14,7 +14,7 @@ const version = process.argv[2] || pkg.version
 const tag = version.startsWith('v') ? version : `v${version}`
 const bareVersion = version.replace(/^v/, '')
 const files = [
-  { file: `Muse Setup ${bareVersion}.exe`, required: true },
+  { file: `Muse-Setup-${bareVersion}.exe`, required: true },
   { file: 'latest.yml', required: true },
   { file: `Muse-${bareVersion}-universal.dmg`, required: false },
   { file: 'latest-mac.yml', required: false }
