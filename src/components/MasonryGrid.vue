@@ -11,6 +11,7 @@
  */
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useLibraryStore } from '../stores/libraryStore.js'
+import { buildMasonryLayout } from '../utils/masonryLayout.js'
 import ItemCard from './ItemCard.vue'
 
 const store = useLibraryStore()
@@ -67,23 +68,14 @@ function cardHeight(item, cw) {
 }
 
 // 计算每张卡的绝对布局（top/left/height）与总高度
-const layout = computed(() => {
-  const n = columns.value
-  const cw = colWidth.value
-  if (!cw || cw <= 0) return { positions: [], totalHeight: 0 }
-  const colHeights = new Array(n).fill(0)
-  const positions = props.items.map((item) => {
-    // 选最短列
-    let col = 0
-    for (let i = 1; i < n; i++) if (colHeights[i] < colHeights[col]) col = i
-    const h = cardHeight(item, cw)
-    const top = colHeights[col]
-    const left = col * (cw + props.gap)
-    colHeights[col] = top + h + props.gap
-    return { item, top, left, height: h, width: cw }
-  })
-  return { positions, totalHeight: Math.max(...colHeights, 0) }
-})
+const layout = computed(() => buildMasonryLayout({
+  items: props.items,
+  columns: columns.value,
+  colWidth: colWidth.value,
+  gap: props.gap,
+  getHeight: cardHeight,
+  minHeight: viewportH.value
+}))
 
 // 虚拟滚动：仅渲染视口 + 缓冲区内的卡片
 const visible = computed(() => {
@@ -199,13 +191,16 @@ function selectRange(targetId) {
 
 <style scoped>
 .masonry-viewport {
+  --scrollbar-side-space: 0.5vw;
   height: 100%;
+  padding-right: var(--scrollbar-side-space);
+  padding-left: var(--scrollbar-side-space);
   overflow-y: auto;
   overflow-x: hidden;
 }
 .masonry-canvas {
   position: relative;
-  width: 100%;
+  width: calc(100% - var(--scrollbar-side-space));
   box-sizing: border-box;
 }
 .cell {

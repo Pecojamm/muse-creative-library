@@ -7,13 +7,17 @@ import { ref, onMounted, onUnmounted, computed } from 'vue'
 import { useLibraryStore } from '../stores/libraryStore.js'
 import settings from '../services/settingsService.js'
 import theme, { THEMES } from '../services/themeService.js'
+import ModelSelect from '../components/ModelSelect.vue'
+import ModelBrandIcon from '../components/ModelBrandIcon.vue'
+import { getModelIcon } from '../services/modelIconService.js'
 import { exportMigrationPackage, importMigrationPackage } from '../services/migrationService.js'
 import { loadSnapshot, restoreFromSnapshot } from '../services/librarySnapshotService.js'
 import packageInfo from '../../package.json'
 import {
   updateState,
   checkForUpdates,
-  downloadUpdate
+  downloadUpdate,
+  setUpdateReminder
 } from '../services/updateService.js'
 import {
   DEFAULT_HUNYUAN_MODEL,
@@ -21,9 +25,12 @@ import {
   DEFAULT_TOKEN_BUDGET,
   HUNYUAN_MODELS,
   HUNYUAN_BASE_URLS,
+  isTimiaiBaseUrl,
+  modelsForBaseUrl,
   emptyHunyuanUsage,
   getHunyuanSettings,
   saveHunyuanSettings,
+  refreshTimiaiModels,
   resetHunyuanUsage,
   onHunyuanProgress,
   testHunyuanConnection
@@ -35,7 +42,9 @@ const currentTheme = ref(THEMES.LIGHT)
 const saved = ref(false)
 const message = ref('')
 const selecting = ref(false)
-const migrating = ref(false)
+const migrationOperation = ref('')
+const migrationProgress = ref({ percent: 0, message: '' })
+const migrating = computed(() => migrationOperation.value !== '')
 const importInput = ref(null)
 const aiApiKey = ref('')
 const aiModel = ref(DEFAULT_HUNYUAN_MODEL)
@@ -49,8 +58,10 @@ const aiSupported = ref(false)
 const aiSaving = ref(false)
 const aiTesting = ref(false)
 const aiResetting = ref(false)
+const aiRefreshingModels = ref(false)
 const aiMessage = ref('')
 const aiMessageSuccess = ref(false)
+const timiaiModels = ref([])
 let stopHunyuanProgress = () => {}
 
 const isPackagedElectron = computed(() => typeof window !== 'undefined' && !!window.museElectron)
@@ -66,6 +77,22 @@ const updateButtonLabel = computed(() => ({
 }[updateState.status] || '检查更新'))
 const updateButtonAction = computed(() => updateState.status === 'available' ? downloadUpdate : checkForUpdates)
 const updateBusy = computed(() => ['checking', 'downloading', 'downloaded', 'installing'].includes(updateState.status))
+const updateReminderAvailable = computed(() => updateState.status === 'available' && !!updateState.version)
+const updateReminderMode = computed(() => {
+  const reminder = updateState.reminder
+  if (reminder?.version !== updateState.version) return 'normal'
+  if (reminder.mode === 'later' && reminder.remindAt <= Date.now()) return 'normal'
+  return reminder.mode
+})
+const updateReminderHint = computed(() => {
+  if (!updateReminderAvailable.value) return '发现新版本后，可在这里调整该版本的提醒方式。'
+  if (updateReminderMode.value === 'skip') return `不再自动提醒 v${updateState.version}；发布更高版本后仍会提醒。`
+  if (updateReminderMode.value === 'later') {
+    const date = new Date(updateState.reminder.remindAt)
+    return `将在 ${date.toLocaleDateString('zh-CN')} 后恢复 v${updateState.version} 的自动提醒。`
+  }
+  return `每次启动都会提醒 v${updateState.version}，手动检查更新不受此设置影响。`
+})
 const aiLiveTokens = computed(() => {
   if (!aiLive.value) return 0
   const exact = aiLive.value.usage?.total_tokens
@@ -79,13 +106,17 @@ const aiUsagePercent = computed(() => {
   return aiDisplayTotal.value / budget * 100
 })
 const aiUsageFill = computed(() => Math.min(100, Math.max(0, aiUsagePercent.value)))
-const aiModelLabel = computed(() => HUNYUAN_MODELS.find((item) => item.id === aiModel.value)?.label || aiModel.value)
+const aiModelLabel = computed(() => aiAvailableModels.value.find((item) => item.id === aiModel.value)?.label || aiModel.value)
+const aiModelIcon = computed(() => getModelIcon(aiModel.value, aiModelLabel.value))
 const aiBaseUrlLabel = computed(() =>
   HUNYUAN_BASE_URLS.find((item) => item.id === aiBaseUrl.value)?.label || '普通混元 API'
 )
+const aiIsTimiai = computed(() => isTimiaiBaseUrl(aiBaseUrl.value))
 const aiIsTokenLink = computed(() => aiBaseUrl.value === 'https://tokenlink.woa.com/openapi/v1')
+const aiAvailableModels = computed(() => modelsForBaseUrl(aiBaseUrl.value, timiaiModels.value))
 const aiApiKeyPlaceholder = computed(() => {
   if (aiHasKey.value) return `已保存 ${aiKeyPreview.value}，留空表示不修改`
+  if (aiIsTimiai.value) return '填写 TIMI AI 平台创建的 API Key'
   return aiIsTokenLink.value ? '填写 TokenLink API Key' : '填写普通混元 API Key'
 })
 
@@ -105,6 +136,21 @@ function applyHunyuanConfig(config) {
   aiUsage.value = config.usage || emptyHunyuanUsage()
   aiHasKey.value = config.hasApiKey
   aiKeyPreview.value = config.apiKeyPreview || ''
+  timiaiModels.value = Array.isArray(config.timiaiModels) ? config.timiaiModels : []
+}
+
+function selectBaseUrl(event) {
+  const next = event.target.value
+  const previous = aiBaseUrl.value
+  aiBaseUrl.value = next
+  if (previous === next) return
+  const models = modelsForBaseUrl(next, timiaiModels.value)
+  aiModel.value = models[0]?.id || DEFAULT_HUNYUAN_MODEL
+  showAiMessage('')
+}
+
+async function handleUpdateReminder(event) {
+  await setUpdateReminder(event.target.value)
 }
 
 function handleHunyuanProgress(progress) {
@@ -156,6 +202,28 @@ async function persistHunyuan(clearApiKey = false) {
 
 async function clearHunyuanKey() {
   await persistHunyuan(true)
+}
+
+async function handleRefreshTimiaiModels() {
+  if (aiRefreshingModels.value) return
+  aiRefreshingModels.value = true
+  showAiMessage('')
+  try {
+    const savedConfig = await persistHunyuan(false)
+    if (!savedConfig) return
+    if (!aiHasKey.value) {
+      showAiMessage('请先填写并保存 API Key')
+      return
+    }
+    showAiMessage('正在获取 TIMI AI 可用模型…')
+    const result = await refreshTimiaiModels()
+    timiaiModels.value = result.models || []
+    showAiMessage(`已获取 ${timiaiModels.value.length} 个可用文本模型`, true)
+  } catch (error) {
+    showAiMessage(error?.message || '获取 TIMI AI 模型列表失败')
+  } finally {
+    aiRefreshingModels.value = false
+  }
 }
 
 async function clearUsageStats() {
@@ -311,16 +379,24 @@ async function browseFolder() {
 
 async function exportMigration() {
   if (migrating.value) return
-  migrating.value = true
+  migrationOperation.value = 'export'
+  migrationProgress.value = { percent: 0, message: '正在准备迁移数据…' }
   message.value = '正在打包迁移包…'
   saved.value = false
   try {
-    const path = await exportMigrationPackage(store.items, store.collections)
-    message.value = `迁移包已保存到：${path}`
+    const path = await exportMigrationPackage(store.items, store.collections, {
+      onProgress: (progress) => {
+        migrationProgress.value = {
+          percent: Math.max(0, Math.min(100, Number(progress.percent) || 0)),
+          message: progress.message || '正在打包迁移包…'
+        }
+      }
+    })
+    message.value = path ? `迁移包已保存到：${path}` : '已取消导出'
   } catch (err) {
     message.value = err?.message || '导出迁移包失败'
   } finally {
-    migrating.value = false
+    migrationOperation.value = ''
     setTimeout(() => { message.value = '' }, 4000)
   }
 }
@@ -334,7 +410,7 @@ async function onImportFile(event) {
     return
   }
 
-  migrating.value = true
+  migrationOperation.value = 'import'
   message.value = '正在恢复迁移包…'
   saved.value = false
   try {
@@ -344,7 +420,7 @@ async function onImportFile(event) {
   } catch (err) {
     message.value = err?.message || '导入迁移包失败'
   } finally {
-    migrating.value = false
+    migrationOperation.value = ''
     if (importInput.value) importInput.value.value = ''
     setTimeout(() => { message.value = '' }, 4000)
   }
@@ -378,7 +454,12 @@ async function onImportFile(event) {
             <div class="form-grid">
               <label class="field field-wide">
                 <span class="field-label">接入方式</span>
-                <select v-model="aiBaseUrl" class="input" :disabled="!aiSupported || aiSaving || aiTesting">
+                <select
+                  :value="aiBaseUrl"
+                  class="input"
+                  :disabled="!aiSupported || aiSaving || aiTesting || aiRefreshingModels"
+                  @change="selectBaseUrl"
+                >
                   <option v-for="endpoint in HUNYUAN_BASE_URLS" :key="endpoint.id" :value="endpoint.id">
                     {{ endpoint.label }} · {{ endpoint.id }}
                   </option>
@@ -397,9 +478,19 @@ async function onImportFile(event) {
               </label>
               <label class="field">
                 <span class="field-label">模型</span>
-                <select v-model="aiModel" class="input" :disabled="!aiSupported || aiSaving || aiTesting">
-                  <option v-for="model in HUNYUAN_MODELS" :key="model.id" :value="model.id">{{ model.label }}</option>
-                </select>
+                <div class="model-row">
+                  <ModelSelect
+                    v-model="aiModel"
+                    :models="aiAvailableModels"
+                    :disabled="!aiSupported || aiSaving || aiTesting || aiRefreshingModels"
+                  />
+                  <button
+                    v-if="aiIsTimiai"
+                    class="btn model-refresh"
+                    :disabled="!aiSupported || aiSaving || aiTesting || aiRefreshingModels"
+                    @click="handleRefreshTimiaiModels"
+                  >{{ aiRefreshingModels ? '获取中…' : '刷新模型' }}</button>
+                </div>
               </label>
               <label class="field">
                 <span class="field-label">月度 Token 目标</span>
@@ -441,8 +532,7 @@ async function onImportFile(event) {
                 <span>请求 {{ formatTokens(aiUsage.requestCount) }} 次</span>
               </div>
               <div class="usage-meta">
-                <span>HY4 {{ modelUsageLabel('hy4') }}</span>
-                <span>HY4-flash {{ modelUsageLabel('hy4-flash') }}</span>
+                <span>当前模型 {{ aiModelLabel }}：{{ modelUsageLabel(aiModel) }}</span>
               </div>
               <p v-if="aiLive" class="usage-live">
                 {{ aiLive.model }} 正在生成：{{ aiLive.usage ? '本次 API 累计' : '本次输出约' }} {{ formatTokens(aiLiveTokens) }} Token。
@@ -453,7 +543,8 @@ async function onImportFile(event) {
 
             <p class="hint">
               密钥仅保存在本机系统加密存储中，不随素材备份或迁移包导出。首帧分析不等同于完整视频理解，调用可能产生费用。
-              <span v-if="aiIsTokenLink">当前使用司内 TokenLink 网关，请连接办公网络，并填写 TokenLink 平台创建的 Key；它与普通混元 API Key 不通用。</span>
+              <span v-if="aiIsTimiai">当前使用 TIMI AI（司内），请连接办公网络，并填写 <a class="ai-link" href="https://timiai.woa.com/accessKey" target="_blank" rel="noreferrer">TIMI AI 控制台</a> 创建的 Key；模型权限由所属应用组决定。切换渠道后需重新选择模型，可点击「刷新模型」获取应用组已授权的文本模型。</span>
+              <span v-else-if="aiIsTokenLink">当前使用司内 TokenLink 网关，请连接办公网络，并填写 TokenLink 平台创建的 Key；它与普通混元 API Key 不通用。</span>
               <span v-else>
                 当前使用普通混元 API（TokenHub），请填写 TokenHub 创建的 Key。
                 <a class="ai-link" href="https://console.cloud.tencent.com/hunyuan/start" target="_blank" rel="noreferrer">开通服务并创建 API Key</a>
@@ -537,19 +628,33 @@ async function onImportFile(event) {
         <section class="card card-migration">
           <div class="card-head">
             <h2>备份与迁移</h2>
-            <span class="section-meta">ZIP 迁移包</span>
+            <div v-if="migrationOperation === 'export'" class="migration-head-progress">
+              <div
+                class="migration-track"
+                role="progressbar"
+                aria-label="迁移包打包进度"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                :aria-valuenow="migrationProgress.percent"
+              >
+                <div class="migration-fill" :style="{ width: `${migrationProgress.percent}%` }"></div>
+              </div>
+              <span class="migration-percent">{{ migrationProgress.percent }}%</span>
+            </div>
+            <span v-else class="section-meta">ZIP 迁移包</span>
           </div>
           <div class="card-content">
             <p class="desc">将数据库和本地媒体打包，迁移到另一台电脑。</p>
             <div class="migration-actions">
               <label class="btn ghost import-label" :class="{ disabled: migrating }">
-                <input ref="importInput" type="file" accept=".zip,application/zip" @change="onImportFile" />
-                <span class="label-text">{{ migrating ? '恢复中…' : '导入迁移包' }}</span>
+                <input ref="importInput" type="file" accept=".zip,application/zip" :disabled="migrating" @change="onImportFile" />
+                <span class="label-text">{{ migrationOperation === 'import' ? '恢复中…' : '导入迁移包' }}</span>
               </label>
               <button class="btn solid" :disabled="migrating" @click="exportMigration">
-                {{ migrating ? '打包中…' : '导出迁移包' }}
+                {{ migrationOperation === 'export' ? '打包中…' : '导出迁移包' }}
               </button>
             </div>
+            <p v-if="migrationOperation === 'export'" class="migration-stage">{{ migrationProgress.message }}</p>
             <p class="hint">导入会覆盖当前库数据，请提前备份。</p>
           </div>
         </section>
@@ -592,6 +697,21 @@ async function onImportFile(event) {
                 <div class="about-update-copy">
                   <span class="update-title">软件更新</span>
                   <p>{{ updateState.message || '每次启动自动检查 GitHub 新版本；Windows 支持软件内下载、自动重启更新。' }}</p>
+                  <div class="update-preference-row">
+                    <label for="update-reminder">新版本提醒</label>
+                    <select
+                      id="update-reminder"
+                      class="input update-preference-select"
+                      :value="updateReminderMode"
+                      :disabled="!updateState.supported || updateBusy || !updateReminderAvailable"
+                      @change="handleUpdateReminder"
+                    >
+                      <option value="normal">每次启动提醒</option>
+                      <option value="skip">跳过当前版本</option>
+                      <option value="later">7 天后再提醒</option>
+                    </select>
+                  </div>
+                  <p class="update-preference-hint">{{ updateReminderHint }}</p>
                 </div>
                 <button class="btn" :disabled="!updateState.supported || updateBusy" @click="updateButtonAction">
                   {{ updateButtonLabel }}
@@ -616,7 +736,12 @@ async function onImportFile(event) {
               </div>
               <div class="about-model">
                 <dt>当前 AI 模型</dt>
-                <dd>{{ aiModelLabel }}</dd>
+                <dd>
+                  <span class="about-model-inline">
+                    <ModelBrandIcon :brand="aiModelIcon.brand" :size="18" />
+                    <span>{{ aiModelLabel }}</span>
+                  </span>
+                </dd>
               </div>
               <div class="about-repository">
                 <dt>GitHub 仓库</dt>
@@ -916,6 +1041,19 @@ async function onImportFile(event) {
 .path-row .btn {
   flex: none;
 }
+.model-row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.model-row .input {
+  flex: 1;
+}
+.model-row .model-refresh {
+  flex: none;
+  height: 38px;
+}
 .theme-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1054,6 +1192,38 @@ async function onImportFile(event) {
   gap: var(--space-2);
   margin-top: var(--space-4);
 }
+.migration-head-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 104px;
+}
+.migration-track {
+  width: 88px;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+.migration-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text-primary);
+  transition: width 180ms ease-out;
+}
+.migration-percent {
+  min-width: 32px;
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.migration-stage {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-body);
+}
 .import-label {
   position: relative;
   overflow: hidden;
@@ -1087,6 +1257,26 @@ async function onImportFile(event) {
   color: var(--text-secondary);
   font-size: var(--fs-meta);
   line-height: var(--lh-body);
+}
+.update-preference-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+.update-preference-row label {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+.update-preference-select {
+  width: auto;
+  min-width: 144px;
+  height: 32px;
+  font-size: var(--fs-meta);
+}
+.about-update-copy .update-preference-hint {
+  margin-top: var(--space-2);
 }
 .about-main {
   min-width: 0;
@@ -1194,6 +1384,11 @@ async function onImportFile(event) {
   text-underline-offset: 3px;
 }
 .meta-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.about-model-inline {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);

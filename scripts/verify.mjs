@@ -6,6 +6,7 @@
 
 import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { _resetDBForTest } from '../src/services/db.js'
 import { runVerification } from '../src/verify/runVerification.js'
 import { recoverItemCover } from '../src/services/coverRecoveryService.js'
@@ -13,6 +14,35 @@ import { parseSearchTerms, matchesAnySearchTerm, searchItems } from '../src/serv
 import hunyuanProtocol from '../electron/hunyuanProtocol.cjs'
 import webSearch from '../electron/webSearch.cjs'
 import '../src/verify/updateVerification.mjs'
+
+let iconAssetsPassed = false
+try {
+  const iconAssets = {
+    'claude-color.svg': 'Claude',
+    'openai.svg': 'OpenAI',
+    'gemini-color.svg': 'Gemini',
+    'deepseek-color.svg': 'DeepSeek',
+    'zhipu-color.svg': 'Zhipu',
+    'kimi-color.svg': 'Kimi',
+    'qwen-color.svg': 'Qwen',
+    'hunyuan-color.svg': 'Hunyuan'
+  }
+  for (const [filename, title] of Object.entries(iconAssets)) {
+    const svg = await readFile(new URL(`../src/assets/model-icons/${filename}`, import.meta.url), 'utf8')
+    assert.match(svg, /^<svg\b[^>]*viewBox="0 0 24 24"/)
+    assert.ok(svg.includes(`<title>${title}</title>`), `${title} SVG 品牌标识缺失`)
+    assert.ok(svg.includes('<path'), `${title} SVG 原始路径缺失`)
+  }
+  const iconComponent = await readFile(new URL('../src/components/ModelBrandIcon.vue', import.meta.url), 'utf8')
+  for (const filename of Object.keys(iconAssets)) {
+    assert.ok(iconComponent.includes(`../assets/model-icons/${filename}?raw`), `${filename} 未接入图标组件`)
+  }
+  assert.ok(!iconComponent.includes('PALETTE'), '仍有手绘图标配色表')
+  iconAssetsPassed = true
+  console.log('八套标准品牌 SVG 路径、配色资源与组件映射验证通过')
+} catch (error) {
+  console.error(`标准品牌 SVG 验证失败：${error.message}`)
+}
 
 _resetDBForTest()
 
@@ -225,4 +255,4 @@ try {
 }
 console.log(`\n${BOLD}封面恢复：${coverPassed}/${coverTotal} 通过${RESET}\n`)
 
-process.exit(passed === total && protocolPassed === protocolTotal && coverPassed === coverTotal ? 0 : 1)
+process.exit(iconAssetsPassed && passed === total && protocolPassed === protocolTotal && coverPassed === coverTotal ? 0 : 1)

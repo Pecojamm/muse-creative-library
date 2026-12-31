@@ -9,12 +9,11 @@ function isElectron() {
 
 /**
  * 导出完整迁移包（ZIP：数据库 JSON + assets 媒体文件）。
- * 打包 Electron 环境：交给主进程打包并弹出保存对话框（拥有 Node fs 权限）。
- * 浏览器环境：直接抛出提示，引导用户使用「备份 JSON」+手动复制 assets。
+ * Electron 环境由独立工作线程压缩并流式写盘，避免阻塞界面。
  */
-export async function exportMigrationPackage(items, collections) {
+export async function exportMigrationPackage(items, collections, { onProgress } = {}) {
   if (!isElectron()) {
-    throw new Error('一键迁移包功能仅在 Muse 桌面版可用，浏览器环境请使用「备份 JSON」并手动复制资产目录')
+    throw new Error('一键迁移包功能仅在 Muse 桌面版可用，浏览器环境请手动复制资产目录')
   }
 
   const defaultTags = await storage.getDefaultTags()
@@ -27,12 +26,15 @@ export async function exportMigrationPackage(items, collections) {
     defaultTags
   }
   const backupJson = JSON.stringify(payload, null, 2)
+  const stopProgress = typeof onProgress === 'function' && window.museElectron.onMigrationProgress
+    ? window.museElectron.onMigrationProgress(onProgress)
+    : () => {}
 
-  const targetPath = await window.museElectron.exportMigration(backupJson)
-  if (!targetPath) {
-    throw new Error('已取消保存')
+  try {
+    return await window.museElectron.exportMigration(backupJson)
+  } finally {
+    stopProgress()
   }
-  return targetPath
 }
 
 /**

@@ -19,12 +19,59 @@ const { fetchWebEvidence } = require('./webSearch.cjs')
 
 const DEFAULT_BASE_URL = 'https://tokenhub.tencentmaas.com/v1'
 const TOKENLINK_BASE_URL = 'https://tokenlink.woa.com/openapi/v1'
-const ALLOWED_BASE_URLS = [DEFAULT_BASE_URL, TOKENLINK_BASE_URL]
-const MODEL_IDS = ['hy4', 'hy4-flash']
+const TIMIAI_BASE_URL = 'http://api.timiai.woa.com/ai_api_manage/llmproxy'
 const DEFAULT_MODEL = 'hy4-flash'
+const DEFAULT_TIMIAI_MODEL = 'claude-sonnet-4.6'
 const DEFAULT_TOKEN_BUDGET = 1000000
 const REQUEST_TIMEOUT = 90000
+
+/** 每个接入渠道的协议差异集中在此，避免散落在请求逻辑里。 */
+const CHANNELS = {
+  [DEFAULT_BASE_URL]: {
+    id: DEFAULT_BASE_URL,
+    name: '普通混元 API',
+    chatPath: '/chat/completions',
+    modelsPath: '/models',
+    defaultModel: DEFAULT_MODEL,
+    allowedModels: ['hy4', 'hy4-flash'],
+    fetchModelList: false,
+    completionControls: true,
+    supportsNativeWebSearch: true
+  },
+  [TOKENLINK_BASE_URL]: {
+    id: TOKENLINK_BASE_URL,
+    name: 'TokenLink',
+    chatPath: '/chat/completions',
+    modelsPath: '/models',
+    defaultModel: DEFAULT_MODEL,
+    allowedModels: ['hy4', 'hy4-flash'],
+    fetchModelList: false,
+    completionControls: true,
+    supportsNativeWebSearch: false
+  },
+  [TIMIAI_BASE_URL]: {
+    id: TIMIAI_BASE_URL,
+    name: 'TIMI AI',
+    // 网关的 OpenAI 兼容端点不带 /v1 前缀；模型列表走 /v1/models。
+    chatPath: '/chat/completions',
+    modelsPath: '/v1/models',
+    defaultModel: DEFAULT_TIMIAI_MODEL,
+    allowedModels: null,
+    fetchModelList: true,
+    completionControls: false,
+    supportsNativeWebSearch: false
+  }
+}
+const ALLOWED_BASE_URLS = Object.keys(CHANNELS)
+const TIMIAI_TEXT_MODEL_HINTS = [
+  /^claude-/, /^gpt-/, /^glm-/, /^deepseek-/, /^kimi-/, /^qwen/, /^gemini-/,
+  /^hy4/, /^minimax-/, /^mimo-/, /^jev-/, /^yuanbao/, /^default$/
+]
 const committedRequests = new Set()
+
+function channelFor(baseUrl) {
+  return CHANNELS[normalizeBaseUrl(baseUrl)] || CHANNELS[DEFAULT_BASE_URL]
+}
 
 function configPath() {
   return path.join(app.getPath('userData'), 'muse-hunyuan.json')
@@ -56,16 +103,20 @@ function decryptApiKey(config) {
   }
 }
 
-function normalizeModel(value) {
+function normalizeModel(value, baseUrl = DEFAULT_BASE_URL) {
   const model = String(value || '').trim()
-  return MODEL_IDS.includes(model) ? model : DEFAULT_MODEL
+  const channel = channelFor(baseUrl)
+  if (channel.allowedModels) {
+    return channel.allowedModels.includes(model) ? model : channel.defaultModel
+  }
+  return model || channel.defaultModel
 }
 
 function normalizeBaseUrl(value, strict = false) {
   let baseUrl = String(value || DEFAULT_BASE_URL).trim().replace(/\/+$/, '')
   baseUrl = baseUrl.replace(/\/chat\/completions$/i, '')
   if (ALLOWED_BASE_URLS.includes(baseUrl)) return baseUrl
-  if (strict) throw new Error('API 地址不受支持，请选择普通混元 API 或 TokenLink')
+  if (strict) throw new Error('API 地址不受支持，请选择普通混元 API、TokenLink 或 TIMI AI')
   return DEFAULT_BASE_URL
 }
 
@@ -97,13 +148,12 @@ function usageFromConfig(config) {
   if (!stored || stored.period !== currentPeriod()) return emptyUsage()
   const count = (value) => Math.max(0, Math.floor(Number(value) || 0))
   const byModel = {}
-  MODEL_IDS.forEach((model) => {
-    const item = stored.byModel?.[model] || {}
+  Object.entries(stored.byModel || {}).forEach(([model, item]) => {
     byModel[model] = {
-      promptTokens: count(item.promptTokens),
-      completionTokens: count(item.completionTokens),
-      totalTokens: count(item.totalTokens),
-      requestCount: count(item.requestCount)
+      promptTokens: count(item?.promptTokens),
+      completionTokens: count(item?.completionTokens),
+      totalTokens: count(item?.totalTokens),
+      requestCount: count(item?.requestCount)
     }
   })
   return {
@@ -120,23 +170,32 @@ function usageFromConfig(config) {
 function publicSettings() {
   const config = readConfig()
   const apiKey = decryptApiKey(config)
+  const baseUrl = normalizeBaseUrl(config.baseUrl)
   return {
     supported: true,
-    model: normalizeModel(config.model),
-    baseUrl: normalizeBaseUrl(config.baseUrl),
+    model: normalizeModel(config.model, baseUrl),
+    baseUrl,
     tokenBudget: normalizeBudget(config.tokenBudget),
     usage: usageFromConfig(config),
     hasApiKey: !!apiKey,
-    apiKeyPreview: apiKey ? `•••• ${apiKey.slice(-4)}` : ''
+    apiKeyPreview: apiKey ? `•••• ${apiKey.slice(-4)}` : '',
+    timiaiModels: Array.isArray(config.timiaiModels) ? config.timiaiModels : []
   }
 }
 
 function saveSettings(payload = {}) {
   const config = readConfig()
-  const model = String(payload.model || DEFAULT_MODEL).trim()
-  if (!MODEL_IDS.includes(model)) throw new Error('模型不受支持，请选择 HY4 或 HY4-flash')
-  config.model = model
-  config.baseUrl = normalizeBaseUrl(payload.baseUrl, true)
+  const previousBaseUrl = normalizeBaseUrl(config.baseUrl)
+  const baseUrl = normalizeBaseUrl(payload.baseUrl, true)
+  const channel = channelFor(baseUrl)
+  const switchingChannel = previousBaseUrl !== baseUrl
+
+  // 切换渠道时忽略旧渠道的模型名，回落到新渠道默认模型。
+  const requestedModel = switchingChannel
+    ? channel.defaultModel
+    : (payload.model || config.model || channel.defaultModel)
+  config.baseUrl = baseUrl
+  config.model = normalizeModel(requestedModel, baseUrl)
   config.tokenBudget = normalizeBudget(payload.tokenBudget)
 
   if (payload.clearApiKey) {
@@ -200,6 +259,59 @@ function cleanText(value, maxLength) {
   return String(value || '').trim().slice(0, maxLength)
 }
 
+/** 网关把业务错误放在 HTTP 200 的 JSON 里，需与标准 OpenAI 错误体一起识别。 */
+function extractResponseError(data) {
+  if (!data || typeof data !== 'object') return ''
+  const detail = cleanText(data?.error?.message || data?.message, 300)
+  if (data.error || /当前APIKey无权限|请求模型不存在|API调用失败/.test(detail)) return detail
+  return ''
+}
+
+function isTextModelId(id) {
+  return TIMIAI_TEXT_MODEL_HINTS.some((pattern) => pattern.test(id))
+}
+
+/** 拉取网关可用模型并缓存；仅保留适合文本对话的模型 id。 */
+async function fetchTimiaiModels(apiKey, channel) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15000)
+  try {
+    const response = await net.fetch(`${channel.id}${channel.modelsPath}`, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      signal: controller.signal
+    })
+    const bodyText = await response.text()
+    let data = {}
+    try { data = JSON.parse(bodyText) } catch { /* 保留原始错误 */ }
+    if (!response.ok) {
+      throw new Error(extractResponseError(data) || `${channel.name} 模型列表请求失败（HTTP ${response.status}）`)
+    }
+    const embedded = extractResponseError(data)
+    if (embedded) throw new Error(embedded)
+    const ids = (Array.isArray(data.data) ? data.data : [])
+      .map((item) => cleanText(item?.id || item?.model, 120))
+      .filter((id) => id && isTextModelId(id))
+    if (!ids.length) throw new Error(`${channel.name} 未返回可用文本模型`)
+    return [...new Set(ids)]
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error(`${channel.name} 模型列表请求超时，请检查办公网络`)
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function refreshTimiaiModels() {
+  const config = readConfig()
+  const apiKey = decryptApiKey(config)
+  if (!apiKey) throw new Error('请先填写并保存 API Key，再刷新模型列表')
+  const channel = CHANNELS[TIMIAI_BASE_URL]
+  const models = await fetchTimiaiModels(apiKey, channel)
+  config.timiaiModels = models
+  writeConfig(config)
+  return { models }
+}
+
 function normalizeSearchResults(value) {
   const seen = new Set()
   return (Array.isArray(value) ? value : []).reduce((results, item) => {
@@ -251,15 +363,16 @@ function requestMessages(payload, webEvidence = []) {
   return messages
 }
 
-function apiError(status, data, baseUrl) {
+function apiError(status, data, channel) {
   const detail = cleanText(data?.error?.message || data?.message, 300)
-  const serviceName = baseUrl === TOKENLINK_BASE_URL ? 'TokenLink' : '普通混元 API'
   if (status === 401 || status === 403) {
-    return `API Key 无效或没有所选服务的调用权限，请检查 ${serviceName} 密钥与模型开通状态`
+    if (/无权限|不存在模型|请求模型不存在/.test(detail)) return detail
+    return `API Key 无效或没有所选服务的调用权限，请检查 ${channel.name} 密钥与模型开通状态`
   }
   if (status === 429) return '请求过于频繁或账户额度不足，请稍后重试并检查所选服务额度'
-  if (status === 404) return '模型或接口不可用，请检查 API 地址是否匹配 HY4 服务'
-  return `${serviceName} 请求失败（HTTP ${status}）${detail ? `：${detail}` : ''}`
+  if (status === 404) return `模型或接口不可用，请检查 ${channel.name} 的 API 地址与模型名称`
+  if (status === 502 || status === 503) return detail || `${channel.name} 服务暂不可用，请稍后重试`
+  return `${channel.name} 请求失败（HTTP ${status}）${detail ? `：${detail}` : ''}`
 }
 
 function sendProgress(event, payload) {
@@ -268,15 +381,25 @@ function sendProgress(event, payload) {
   }
 }
 
+const activeRequests = new Map()
+
+function requestKey(event, requestId) {
+  return `${event.sender.id}:${requestId}`
+}
+
 async function requestHunyuan(event, payload = {}) {
   const config = readConfig()
   const apiKey = decryptApiKey(config)
-  const model = normalizeModel(payload.model || config.model)
   const baseUrl = normalizeBaseUrl(config.baseUrl)
+  const channel = channelFor(baseUrl)
+  const model = normalizeModel(payload.model || config.model || channel.defaultModel, baseUrl)
   const requestId = cleanText(payload.requestId, 100) || `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  if (!apiKey) return { ok: false, error: '尚未配置混元 API Key，请先到设置中填写', requestId }
+  if (!apiKey) return { ok: false, error: '尚未配置 API Key，请先到设置中填写', requestId }
 
   const controller = new AbortController()
+  const key = requestKey(event, requestId)
+  const activeRequest = { controller, cancelled: false }
+  activeRequests.set(key, activeRequest)
   const timeoutMs = Math.min(REQUEST_TIMEOUT, Math.max(10000, Number(payload.timeoutMs) || REQUEST_TIMEOUT))
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   let retried = false
@@ -307,7 +430,7 @@ async function requestHunyuan(event, payload = {}) {
       stats: usageFromConfig(readConfig()),
       tokenBudget: normalizeBudget(config.tokenBudget)
     })
-    const response = await net.fetch(`${baseUrl}/chat/completions`, {
+    const response = await net.fetch(`${channel.id}${channel.chatPath}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -320,10 +443,10 @@ async function requestHunyuan(event, payload = {}) {
         stream: true,
         stream_options: { include_usage: true },
         max_tokens: maxTokens,
-        ...webSearchControls({
-          webSearch: webSearchEnabled && baseUrl === DEFAULT_BASE_URL && !nativeSearchResults.length
-        }),
-        ...completionControls(payload)
+        ...(channel.supportsNativeWebSearch ? webSearchControls({
+          webSearch: webSearchEnabled && !nativeSearchResults.length
+        }) : {}),
+        ...(channel.completionControls ? completionControls(payload) : {})
       }),
       signal: controller.signal
     })
@@ -332,13 +455,16 @@ async function requestHunyuan(event, payload = {}) {
       const bodyText = await response.text()
       let data = {}
       try { data = JSON.parse(bodyText) } catch { /* 保留 HTTP 错误 */ }
-      throw new Error(apiError(response.status, data, baseUrl))
+      throw new Error(apiError(response.status, data, channel))
     }
 
     const contentType = response.headers.get('content-type') || ''
     if (!contentType.includes('text/event-stream')) {
-      const data = await response.json()
-      if (data.error) throw new Error(cleanText(data.error.message, 300) || '混元响应异常')
+      const bodyText = await response.text()
+      let data = {}
+      try { data = JSON.parse(bodyText) } catch { throw new Error(`${channel.name} 返回了无法解析的响应`) }
+      const embedded = extractResponseError(data)
+      if (embedded) throw new Error(embedded)
       const choice = data.choices?.[0] || {}
       const result = readStreamChunk({
         choices: [{ delta: choice.message, finish_reason: choice.finish_reason, refusal: choice.refusal }],
@@ -387,7 +513,7 @@ async function requestHunyuan(event, payload = {}) {
       if (raw === '[DONE]') return
       let data
       try { data = JSON.parse(raw) } catch { return }
-      if (data.error) throw new Error(cleanText(data.error.message, 300) || '混元流式响应异常')
+      if (data.error) throw new Error(cleanText(data.error.message, 300) || `${channel.name} 流式响应异常`)
       const chunk = readStreamChunk(data)
       if (chunk.usage) latestUsage = chunk.usage
       if (chunk.model) responseModel = chunk.model
@@ -422,7 +548,7 @@ async function requestHunyuan(event, payload = {}) {
   }
 
   try {
-    if (webSearchEnabled && baseUrl === TOKENLINK_BASE_URL) {
+    if (webSearchEnabled && !channel.supportsNativeWebSearch) {
       sendProgress(event, {
         type: 'searching',
         requestId,
@@ -485,11 +611,12 @@ async function requestHunyuan(event, payload = {}) {
     return failure('AI 输出重试未正常结束，请重新尝试')
   } catch (error) {
     const message = error?.name === 'AbortError'
-      ? '混元分析超时，请检查网络后重试'
-      : cleanText(error?.message, 300) || '无法连接混元服务，请检查网络'
-    return failure(message)
+      ? activeRequest.cancelled ? '已停止本次 AI 分析' : `${channel.name} 分析超时，请检查网络后重试`
+      : cleanText(error?.message, 300) || `无法连接 ${channel.name} 服务，请检查网络`
+    return { ...failure(message), cancelled: activeRequest.cancelled }
   } finally {
     clearTimeout(timer)
+    if (activeRequests.get(key) === activeRequest) activeRequests.delete(key)
   }
 }
 
@@ -497,7 +624,16 @@ function registerHunyuanIpc() {
   ipcMain.handle('muse:getHunyuanSettings', () => publicSettings())
   ipcMain.handle('muse:setHunyuanSettings', (_, payload) => saveSettings(payload))
   ipcMain.handle('muse:resetHunyuanUsage', () => resetUsage())
+  ipcMain.handle('muse:refreshTimiaiModels', () => refreshTimiaiModels())
   ipcMain.handle('muse:hunyuanRequest', (event, payload) => requestHunyuan(event, payload))
+  ipcMain.handle('muse:cancelHunyuanRequest', (event, payload = {}) => {
+    const requestId = cleanText(payload.requestId, 100)
+    const activeRequest = activeRequests.get(requestKey(event, requestId))
+    if (!activeRequest) return { ok: false }
+    activeRequest.cancelled = true
+    activeRequest.controller.abort()
+    return { ok: true }
+  })
 }
 
 module.exports = { registerHunyuanIpc }

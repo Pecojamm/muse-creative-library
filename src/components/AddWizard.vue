@@ -16,7 +16,7 @@ import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { getWizardSteps, filterSchema } from '../config/filterSchema.js'
 import { createItem, createEmptyAttributes } from '../models/Item.js'
 import { useLibraryStore } from '../stores/libraryStore.js'
-import { importLocalFile, captureVideoAnalysis, compressImageFile } from '../services/fileAssetService.js'
+import { importLocalFile, captureVideoAnalysis, captureVideoFirstFrame, compressImageFile } from '../services/fileAssetService.js'
 import { useAssetPreview } from '../services/assetPreviewService.js'
 import { parseSharedText } from '../utils/urlUtils.js'
 import { canFetchDouyin, fetchDouyinMetadata } from '../services/douyinService.js'
@@ -27,6 +27,7 @@ import {
   completeLinkReport,
   createReportAttributes,
   getHunyuanSettings,
+  modelsForBaseUrl,
   normalizeTaggingReport,
   prepareAnalysisImage,
   requestHunyuan,
@@ -117,6 +118,17 @@ async function handleAssetFile(file) {
 
   pasting.value = true
   pasteError.value = ''
+  let instantPreviewPending = true
+  // 即时预览与正式资产处理并行：首帧/图片一旦可读就先显示，不等待复制和中点截帧。
+  if (form.value.type === 'video') {
+    captureVideoFirstFrame(file).then((poster) => {
+      if (instantPreviewPending && form.value.type === 'video') setContentField({ poster })
+    }).catch(() => {})
+  } else if (form.value.type === 'image') {
+    fileToDataURL(file).then((dataUrl) => {
+      if (instantPreviewPending && form.value.type === 'image') setContentField({ src: dataUrl })
+    }).catch(() => {})
+  }
   // 文件复制与视频解码互不依赖，并行执行；截帧失败由用户选择重试或继续。
   const posterTask = form.value.type === 'video'
     ? captureVideoAnalysis(file).catch((error) => ({ error: error?.message || '本地视频画面读取失败' }))
@@ -140,6 +152,7 @@ async function handleAssetFile(file) {
         analysis = await captureVideoAnalysis(file).catch((error) => ({ error: error?.message || '本地视频画面读取失败' }))
       }
       if (analysis?.poster) setContentField({ poster: analysis.poster })
+      instantPreviewPending = false
       setContentField({
         duration: analysis?.duration || 0,
         coverError: analysis?.poster ? '' : (analysis?.error || '未获取到视频中点画面'),
@@ -170,10 +183,12 @@ async function handleAssetFile(file) {
     } else if (form.value.type === 'image') {
       // 图片：封面即图片本身
       const dataUrlOrCompressed = dataUrl || (await compressImageFile(file))
+      instantPreviewPending = false
       setContentField({ src: dataUrlOrCompressed, localPath: path || '' })
     }
     return true
   } catch (err) {
+    instantPreviewPending = false
     pasteError.value = '文件导入失败：' + (err?.message || '未知错误')
     return false
   } finally {
@@ -184,7 +199,7 @@ async function handleAssetFile(file) {
 // 主界面或 AI 区域拖入文件时：强制按视频处理，导入、截帧和 AI 分析共用即时反馈。
 async function importInitialFile(file) {
   if (!file) return false
-  return runAiWorkflow(async () => {
+  return runAiWorkflow(async (signal) => {
     const isVideo = isVideoFile(file)
     if (isVideo) form.value.type = 'video'
     if (!form.value.title.trim() && file.name) {
@@ -192,7 +207,8 @@ async function importInitialFile(file) {
     }
     setAiStage(5)
     const imported = await handleAssetFile(file)
-    if (imported && isVideo) await performHunyuanAnalysis()
+    throwIfAnalysisCancelled(signal)
+    if (imported && isVideo) await performHunyuanAnalysis(signal)
     return imported
   })
 }
@@ -379,10 +395,11 @@ async function applySharedTextAndMaybeAnalyze(parsed, field = form.value.type ==
     await applyParsedSharedText(parsed, field)
     return
   }
-  await runAiWorkflow(async () => {
+  await runAiWorkflow(async (signal) => {
     setAiStage(5)
     await applyParsedSharedText(parsed, field)
-    if (form.value.type === 'video') await performHunyuanAnalysis()
+    throwIfAnalysisCancelled(signal)
+    if (form.value.type === 'video') await performHunyuanAnalysis(signal)
   })
 }
 
@@ -442,8 +459,21 @@ async function onUrlPaste(e, field) {
 }
 
 function onAiUrlInput(event) {
+  const nextSource = event.target.value
+  const previousSource = form.value.type === 'video' ? form.value.content.src || '' : ''
   form.value.type = 'video'
-  setContentField({ src: event.target.value })
+  if (nextSource !== previousSource) {
+    localPath.value = ''
+    setContentField({
+      src: nextSource,
+      poster: '',
+      duration: 0,
+      coverError: '',
+      sourceMetadata: null
+    })
+    return
+  }
+  setContentField({ src: nextSource })
 }
 
 async function onAiUrlPaste(event) {
@@ -515,7 +545,7 @@ async function enrichFromVideoLink(url, platform) {
       res = await fetchVideoLinkResult(url, platform)
     }
     applyVideoLinkResult(res, platform, url)
-    autoFillHint.value = `${platform}资料与${res.middleFrameLocal ? '中点画面' : '封面'}已获取`
+    autoFillHint.value = `${platform}资料与视频封面已获取`
   } catch (error) {
     console.warn(`${platform}联网解析异常：`, error)
     autoFillHint.value = `${platform}联网解析异常，已保留现有资料`
@@ -598,6 +628,11 @@ function applyDefaultTags() {
 const aiAnalyzing = ref(false)
 const aiError = ref('')
 const aiSettings = ref({ supported: false, hasApiKey: false, model: 'hy4-flash' })
+const aiModelLabel = computed(() => {
+  const config = aiSettings.value
+  const models = modelsForBaseUrl(config.baseUrl, config.timiaiModels)
+  return models.find((item) => item.id === config.model)?.label || config.model
+})
 const aiReport = ref(null)
 const aiReportAttributes = ref({})
 const aiReportOpen = ref(false)
@@ -606,6 +641,7 @@ const aiProgressText = ref('')
 const aiElapsedSeconds = ref(0)
 const aiPanel = ref(null)
 let aiElapsedTimer = null
+let activeAiController = null
 
 async function loadHunyuanConfig() {
   try {
@@ -644,9 +680,18 @@ function setAiStage(progress) {
         : '正在准备素材'
 }
 
+function throwIfAnalysisCancelled(signal) {
+  if (!signal?.aborted) return
+  const error = new Error('已停止本次 AI 分析')
+  error.name = 'AbortError'
+  throw error
+}
+
 /** 所有入口共用同一等待状态，避免重复请求，并保证提示先出现在屏幕上。 */
 async function runAiWorkflow(task) {
   if (aiAnalyzing.value || saving.value) return false
+  const controller = new AbortController()
+  activeAiController = controller
   aiError.value = ''
   saveError.value = ''
   aiReportOpen.value = false
@@ -661,18 +706,38 @@ async function runAiWorkflow(task) {
   aiPanel.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 
   try {
-    return await task()
+    return await task(controller.signal)
   } catch (error) {
     aiProgress.value = 0
     aiProgressText.value = ''
-    aiError.value = error?.message || 'AI 分析失败，请稍后重试'
+    aiError.value = controller.signal.aborted || error?.name === 'AbortError'
+      ? '已停止本次 AI 分析'
+      : error?.message || 'AI 分析失败，请稍后重试'
     return false
   } finally {
+    if (activeAiController === controller) activeAiController = null
     aiElapsedSeconds.value = Math.max(0, Math.round((Date.now() - startedAt) / 1000))
     clearInterval(aiElapsedTimer)
     aiElapsedTimer = null
     aiAnalyzing.value = false
   }
+}
+
+function stopAiAnalysis() {
+  if (!aiAnalyzing.value || !activeAiController) return
+  activeAiController.abort()
+  resolveCoverRetry(false)
+  aiReportOpen.value = false
+  aiProgress.value = 0
+  aiProgressText.value = '正在停止…'
+  aiError.value = '已停止本次 AI 分析'
+}
+
+function onGlobalKeydown(event) {
+  if (event.key !== 'Escape' || !aiAnalyzing.value) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  stopAiAnalysis()
 }
 
 function requestClose() {
@@ -700,9 +765,11 @@ async function analyzeWithHunyuan() {
   return runAiWorkflow(performHunyuanAnalysis)
 }
 
-async function performHunyuanAnalysis() {
+async function performHunyuanAnalysis(signal) {
   setAiStage(6)
+  throwIfAnalysisCancelled(signal)
   const config = await getHunyuanSettings()
+  throwIfAnalysisCancelled(signal)
   aiSettings.value = config
   if (!config.supported) throw new Error('AI 打标目前仅在 Muse 桌面版中可用')
   if (!config.hasApiKey) throw new Error('请先在设置中填写并保存 AI API Key')
@@ -715,6 +782,7 @@ async function performHunyuanAnalysis() {
     store.refreshTaggingContext(),
     prepareAnalysisImage(form.value)
   ])
+  throwIfAnalysisCancelled(signal)
   // 每次都用刚刷新的运行时 Schema 和 collections 构建提示词，新大类、新字段、新标签立即可见。
   const prompts = buildTaggingPrompts(form.value, { schema, collections })
   const sourceMetadata = form.value.content.sourceMetadata || null
@@ -735,7 +803,8 @@ async function performHunyuanAnalysis() {
     webSearchQuery,
     allowOutputRetry: !sourceMetadata,
     timeoutMs: sourceMetadata ? 120000 : 90000
-  }, handleAiAnalysisProgress)
+  }, handleAiAnalysisProgress, { signal })
+  throwIfAnalysisCancelled(signal)
   if (!response.ok) throw new Error(response.error || 'AI 分析失败')
 
   setAiStage(90)
@@ -788,6 +857,7 @@ async function confirmAiImport({ attributes, newOptions }) {
 }
 
 onMounted(async () => {
+  window.addEventListener('keydown', onGlobalKeydown, true)
   applyDefaultTags()
   loadHunyuanConfig()
   // 主界面拖入视频打开向导的场景：默认标签可能把类型改走，先按拖入文件强制回视频再导入
@@ -798,6 +868,10 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown, true)
+  activeAiController?.abort()
+  activeAiController = null
+  resolveCoverRetry(false)
   clearInterval(aiElapsedTimer)
   aiElapsedTimer = null
 })
@@ -940,7 +1014,7 @@ onBeforeUnmount(() => {
                 <p>结合元数据、视频中点帧及按需联网核验，生成报告后由你确认入库。</p>
               </div>
               <span v-if="aiSettings.hasApiKey" class="ai-state">
-                {{ aiSettings.model === 'hy4' ? 'HY4' : 'HY4-flash' }} · 已配置
+                {{ aiModelLabel }} · 已配置
               </span>
             </div>
 
@@ -960,7 +1034,7 @@ onBeforeUnmount(() => {
                 @change="onAiFileSelected"
               />
               <div class="ai-source-main">
-                <img v-if="form.type === 'video' && coverPreview && !coverPreviewError" :src="coverPreview" class="ai-video-poster" alt="视频中点帧预览" @error="markCoverPreviewError" />
+                <img v-if="form.type === 'video' && coverPreview && !coverPreviewError" :src="coverPreview" class="ai-video-poster" alt="视频封面预览" @error="markCoverPreviewError" />
                 <div class="ai-source-copy">
                   <strong>{{ pasting ? '正在导入视频并提取中点帧…' : '拖入本地视频到这里' }}</strong>
                   <span>或粘贴抖音、B 站视频链接，自动解析内容并打标</span>
@@ -1007,7 +1081,7 @@ onBeforeUnmount(() => {
                 <span v-if="aiAnalyzing">已等待 {{ aiElapsedSeconds }} 秒</span>
                 <span v-else-if="aiProgress === 100">用时 {{ aiElapsedSeconds }} 秒</span>
               </div>
-              <div v-if="aiAnalyzing" class="ai-wait-hint">请保持此窗口打开，完成后会自动展示打标报告</div>
+              <div v-if="aiAnalyzing" class="ai-wait-hint">按 Esc 可强制停止本次分析</div>
             </div>
 
             <p v-if="aiError" class="ai-error">{{ aiError }}</p>
@@ -1062,7 +1136,7 @@ onBeforeUnmount(() => {
         <span class="ai-spinner" aria-hidden="true"></span>
         <div class="ai-floating-copy">
           <strong>{{ aiProgressText || 'AI 打标处理中' }}</strong>
-          <span>已等待 {{ aiElapsedSeconds }} 秒 · 请勿关闭窗口，重复操作已锁定</span>
+          <span>已等待 {{ aiElapsedSeconds }} 秒 · 按 Esc 强制停止</span>
         </div>
       </div>
     </Transition>

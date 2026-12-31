@@ -19,8 +19,13 @@ import storage from '../services/storageService.js'
 import { filterItems, countOptions, summarize, UNLABELED } from '../services/filterService.js'
 import {
   DEFAULT_HUNYUAN_MODEL,
+  DEFAULT_HUNYUAN_BASE_URL,
+  TIMI_AI_BASE_URL,
+  DEFAULT_TIMI_AI_MODEL,
   HUNYUAN_MODELS,
   HUNYUAN_BASE_URLS,
+  isTimiaiBaseUrl,
+  modelsForBaseUrl,
   buildGameSearchQuery,
   buildTaggingPrompts,
   completeLinkReport,
@@ -34,6 +39,9 @@ import {
 } from '../services/hunyuanService.js'
 import { isDirectPreviewSource } from '../services/assetPreviewService.js'
 import { isBilibiliUrl } from '../services/bilibiliService.js'
+import { getModelIcon } from '../services/modelIconService.js'
+import { isUsablePlatformCoverUrl, selectPlatformCover } from '../utils/videoCover.js'
+import { buildMasonryLayout } from '../utils/masonryLayout.js'
 import { parseSharedText } from '../utils/urlUtils.js'
 
 export async function runVerification() {
@@ -191,14 +199,19 @@ export async function runVerification() {
     `包含自定义字段=${aiPrompts.prompt.includes('mood')}，包含动态选项=${aiPrompts.prompt.includes('紧张')}`
   )
 
-  // —— 15) API 配置只开放 HY4 / HY4-flash 与两个受信入口 ——
+  // —— 15) 混元 / TokenLink / TIMI AI 三渠道与各自模型白名单 ——
   check(
-    '15. HY4 模型白名单与普通混元 / TokenLink 双入口',
+    '15. HY4 模型白名单与三接入渠道（含 TIMI AI 模型列表）',
     DEFAULT_HUNYUAN_MODEL === 'hy4-flash' &&
       HUNYUAN_MODELS.map((item) => item.id).join('|') === 'hy4|hy4-flash' &&
       HUNYUAN_BASE_URLS.map((item) => item.id).join('|') ===
-        'https://tokenhub.tencentmaas.com/v1|https://tokenlink.woa.com/openapi/v1',
-    `模型=${HUNYUAN_MODELS.map((item) => item.id).join('、')}，接入入口=${HUNYUAN_BASE_URLS.map((item) => item.label).join('、')}`
+        'https://tokenhub.tencentmaas.com/v1|https://tokenlink.woa.com/openapi/v1|http://api.timiai.woa.com/ai_api_manage/llmproxy' &&
+      isTimiaiBaseUrl(TIMI_AI_BASE_URL) &&
+      !isTimiaiBaseUrl(DEFAULT_HUNYUAN_BASE_URL) &&
+      modelsForBaseUrl(DEFAULT_HUNYUAN_BASE_URL).length === 2 &&
+      modelsForBaseUrl(TIMI_AI_BASE_URL, ['custom-text-model']).some((item) => item.id === 'custom-text-model') &&
+      modelsForBaseUrl(TIMI_AI_BASE_URL, [DEFAULT_TIMI_AI_MODEL]).filter((item) => item.id === DEFAULT_TIMI_AI_MODEL).length === 1,
+    `接入入口=${HUNYUAN_BASE_URLS.map((item) => item.label).join('、')}，TIMI AI 模型数=${modelsForBaseUrl(TIMI_AI_BASE_URL).length}`
   )
 
   // —— 16) 已有标签的括号别名、大小写与全半角可自动归一到库内原文 ——
@@ -542,6 +555,89 @@ export async function runVerification() {
       existingRoleSuggestion.newValues.length === 0 &&
       existingRoleAttributes.character.main.includes('洛克茜'),
     `新角色=${JSON.stringify(newRoleDisplayValues)}；已有角色=${JSON.stringify(existingRoleSuggestion?.value)}`
+  )
+
+  // —— 31) 模型品牌小 icon 自动识别（标准品牌 SVG 按品牌区分） ——
+  const iconCases = [
+    ['hy4-flash', 'HY4-flash', 'hunyuan'],
+    ['claude-sonnet-4.6', 'Claude Sonnet 4.6', 'claude'],
+    ['gpt-5.4', 'GPT-5.4', 'openai'],
+    ['deepseek-v4-pro', 'DeepSeek V4 Pro', 'deepseek'],
+    ['glm-5.4', 'GLM-5.4', 'zhipu'],
+    ['kimi-k2.6', 'Kimi K2.6', 'moonshot'],
+    ['qwen3.5-plus', 'Qwen3.5 Plus', 'qwen'],
+    ['gemini-3.1-pro-preview-stb', 'Gemini 3.1 Pro', 'gemini'],
+    ['custom-text-model', '', 'generic']
+  ]
+  const iconLabels = iconCases.map(([id, label, expected]) =>
+    `${id}→${getModelIcon(id, label).brand}${getModelIcon(id, label).brand === expected ? '' : '(期望' + expected + ')'}`)
+  check(
+    '31. 模型按品牌自动匹配标准 SVG 小 icon',
+    iconCases.every(([id, label, expected]) => getModelIcon(id, label).brand === expected) &&
+      getModelIcon('hy4-flash').label.includes('混元'),
+    iconLabels.join('，')
+  )
+
+  // —— 32) 抖音 / B站统一沿用平台原始视频封面，中点帧只兜底 ——
+  const originalCover = selectPlatformCover({ coverLocal: 'original.jpg', middleFrameLocal: 'middle.jpg' })
+  const fallbackCover = selectPlatformCover({ coverLocal: '', middleFrameLocal: 'middle.jpg' })
+  const declarationIcon = 'https://p26-safelight.byteimg.com/tos-cn-i-t3x0yrcw7c/user_declaration_16_16_true.png~tplv-t3x0yrcw7c-3.png'
+  check(
+    '32. 平台原始视频封面优先，无效声明图标被过滤',
+    originalCover === 'original.jpg' &&
+      fallbackCover === 'middle.jpg' &&
+      selectPlatformCover({}) === '' &&
+      isUsablePlatformCoverUrl('https://example.com/video-cover.jpg') &&
+      !isUsablePlatformCoverUrl(declarationIcon) &&
+      !isUsablePlatformCoverUrl(''),
+    `原始封面=${originalCover}；备用封面=${fallbackCover}；声明图标不会进入下载流程`
+  )
+
+  // —— 33) 不同列数下均保持固定间距，不为对齐列底拉散卡片 ——
+  const masonryItems = [100, 200, 150, 120, 180, 140].map((height, index) => ({ id: `card-${index}`, height }))
+  const compactMasonryLayout = buildMasonryLayout({
+    items: masonryItems,
+    columns: 3,
+    colWidth: 200,
+    gap: 10,
+    getHeight: (item) => item.height,
+    minHeight: 300
+  })
+  const compactMasonryColumns = [0, 1, 2].map((col) =>
+    compactMasonryLayout.positions.filter((position) => position.col === col))
+  check(
+    '33. 画廊所有列保持固定间距且卡片尺寸不被拉伸',
+    compactMasonryLayout.totalHeight === 360 &&
+      compactMasonryLayout.positions.slice(0, 3).every((position) => position.top === 0) &&
+      compactMasonryColumns.every((column) => column.every((position, index) =>
+        index === 0 || position.top === column[index - 1].top + column[index - 1].height + 10
+      )) &&
+      compactMasonryLayout.positions.every((position) => position.height === position.item.height),
+    '每列相邻卡片间距固定为 10px，短列自然结束'
+  )
+
+  // —— 34) 低缩放内容不足一屏时保持紧凑间距，不被视口高度强行拉开 ——
+  const compactItems = Array.from({ length: 39 }, (_, index) => ({ id: `compact-${index}`, height: 60 + index % 5 * 20 }))
+  const compactLayout = buildMasonryLayout({
+    items: compactItems,
+    columns: 13,
+    colWidth: 90,
+    gap: 10,
+    getHeight: (item) => item.height,
+    minHeight: 800
+  })
+  const compactColumns = Array.from({ length: 13 }, (_, col) =>
+    compactLayout.positions.filter((position) => position.col === col))
+  check(
+    '34. 低缩放与高分辨率下卡片保持正常间距',
+    compactLayout.totalHeight === 800 &&
+      compactColumns.every((column) => column.every((position, index) =>
+        index === 0
+          ? position.top === 0
+          : position.top === column[index - 1].top + column[index - 1].height + 10
+      )) &&
+      compactLayout.positions.every((position) => position.height === position.item.height),
+    '39 张卡片 / 13 列 / 800px 视口：卡片间距固定为 10px，画布仍填满视口'
   )
 
   const passed = cases.filter((c) => c.ok).length

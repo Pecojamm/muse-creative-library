@@ -171,6 +171,9 @@ watch(coverUrl, (value) => {
   box-shadow: var(--shadow-hover);
   border-color: var(--text-secondary);
 }
+.card:focus-visible {
+  outline-offset: -2px;
+}
 .card.selected {
   outline: 2px solid var(--accent);
   outline-offset: -2px;

@@ -69,6 +69,8 @@ async function downloadCover(url, getAssetBasePath) {
     if (!buffer.length || buffer.length > 12 * 1024 * 1024) throw new Error('封面内容为空或图片过大')
     const image = nativeImage.createFromBuffer(buffer)
     if (image.isEmpty()) throw new Error('封面图片无法解码')
+    const { width, height } = image.getSize()
+    if (width < 160 || height < 160) throw new Error(`封面尺寸过小（${width}×${height}），已按占位图处理`)
     const coversDir = path.join(getAssetBasePath(), 'covers')
     fs.mkdirSync(coversDir, { recursive: true })
     const target = path.join(coversDir, `bilibili-${Date.now()}.jpg`)
@@ -134,10 +136,11 @@ async function fetchBilibiliInfo(input, getAssetBasePath) {
       : []
     const comments = commentsResult.status === 'fulfilled' ? cleanComments(commentsResult.value?.replies) : []
 
-    // 中点帧与默认封面并行，任一路径成功即可交给 AI；失败原因保留给重试弹窗。
+    // B 站 API 的 pic 可能是 HTTP 地址；下载与返回统一升级为 HTTPS，避免官方封面被错误跳过。
+    const coverUrl = String(detail.pic || '').replace(/^http:\/\//i, 'https://')
     const [frame, downloaded] = await Promise.all([
       capturePageFrame(finalUrl, getAssetBasePath),
-      downloadCover(detail.pic, getAssetBasePath)
+      downloadCover(coverUrl, getAssetBasePath)
     ])
     return {
       ok: true,
@@ -145,7 +148,7 @@ async function fetchBilibiliInfo(input, getAssetBasePath) {
       title: String(detail.title || '').trim(),
       description: String(detail.desc || detail.title || '').trim(),
       tags,
-      cover: String(detail.pic || '').replace(/^http:\/\//i, 'https://'),
+      cover: coverUrl,
       middleFrameLocal: frame.ok ? frame.localPath : '',
       middleFrameTime: frame.ok ? frame.currentTime : 0,
       middleFrameError: frame.ok ? '' : frame.error,

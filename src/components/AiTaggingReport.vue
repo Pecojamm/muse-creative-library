@@ -8,6 +8,7 @@ import { computed, ref } from 'vue'
 import { filterSchema, getFieldDef } from '../config/filterSchema.js'
 import { useLibraryStore } from '../stores/libraryStore.js'
 import { approvedNewCollectionOptions, createTagDecisions, listNewTagDimensions } from '../services/hunyuanService.js'
+import { useAssetPreview } from '../services/assetPreviewService.js'
 import FieldEditor from './FieldEditor.vue'
 
 const props = defineProps({
@@ -22,6 +23,17 @@ const draftAttributes = ref(JSON.parse(JSON.stringify(props.attributes)))
 const tagDecisions = ref(createTagDecisions(props.report, filterSchema))
 const sourceMetadata = computed(() => props.report.sourceMetadata || props.item.content?.sourceMetadata || null)
 const isLocalVideo = computed(() => sourceMetadata.value?.platform === '本地视频')
+const reportCoverSource = computed(() => {
+  const content = props.item.content || {}
+  if (props.item.type === 'video') return content.poster || ''
+  if (props.item.type === 'image') return content.src || ''
+  return content.cover || content.favicon || ''
+})
+const {
+  previewUrl: reportCoverUrl,
+  previewError: reportCoverError,
+  markPreviewError: markReportCoverError
+} = useAssetPreview(reportCoverSource)
 
 function formatDuration(value) {
   const seconds = Number(value)
@@ -289,6 +301,15 @@ async function openWebSource(url) {
       </header>
 
       <main class="report-body">
+        <section v-if="reportCoverUrl && !reportCoverError" class="report-cover">
+          <h3>素材封面</h3>
+          <img
+            :src="reportCoverUrl"
+            :alt="`${item.title || '当前素材'}的封面预览`"
+            @error="markReportCoverError"
+          />
+        </section>
+
         <section class="summary-block">
           <div class="stats">
             <span><strong>{{ matchedTagCount }}</strong> 个已有标签已匹配</span>
@@ -605,6 +626,27 @@ async function openWebSource(url) {
 .report-body {
   overflow-y: auto;
   padding: 20px 22px;
+}
+.report-cover {
+  padding-bottom: 20px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+.report-cover h3 {
+  margin: 0 0 10px;
+  font-size: var(--fs-body);
+}
+.report-cover img {
+  display: block;
+  width: 100%;
+  height: 240px;
+  object-fit: contain;
+  object-position: center;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  box-sizing: border-box;
 }
 .summary-block,
 .source-block,

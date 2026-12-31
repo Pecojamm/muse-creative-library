@@ -1,12 +1,32 @@
 const RELEASES_URL = 'https://github.com/Pecojamm/muse-creative-library/releases'
 const CHECK_DELAY_MS = 4000
+const REMIND_LATER_MS = 7 * 24 * 60 * 60 * 1000
+const DEFAULT_REMINDER = Object.freeze({ mode: 'normal', version: '', remindAt: 0 })
 
 function canAutoInstall(platform, isPackaged) {
   // macOS autoUpdater requires a Developer ID signature; unsigned builds remain manual.
   return platform === 'win32' && isPackaged
 }
 
-function createUpdateManager({ app, autoUpdater, ipcMain, platform = process.platform }) {
+function normalizeReminder(value) {
+  if (!value || !['skip', 'later'].includes(value.mode) || !value.version) {
+    return { ...DEFAULT_REMINDER }
+  }
+  return {
+    mode: value.mode,
+    version: String(value.version),
+    remindAt: value.mode === 'later' ? Math.max(0, Number(value.remindAt) || 0) : 0
+  }
+}
+
+function createUpdateManager({
+  app,
+  autoUpdater,
+  ipcMain,
+  platform = process.platform,
+  readConfig = () => ({}),
+  writeConfig = () => {}
+}) {
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.allowDowngrade = false
@@ -22,6 +42,8 @@ function createUpdateManager({ app, autoUpdater, ipcMain, platform = process.pla
     releaseName: '',
     releaseNotes: '',
     releaseUrl: RELEASES_URL,
+    reminder: normalizeReminder(readConfig().updateReminder),
+    reminderSuppressed: false,
     percent: 0,
     transferred: 0,
     total: 0,
@@ -42,15 +64,48 @@ function createUpdateManager({ app, autoUpdater, ipcMain, platform = process.pla
     broadcast()
   }
 
+  function isReminderSuppressed(version) {
+    const reminder = state.reminder
+    if (!version || reminder.version !== version) return false
+    if (reminder.mode === 'skip') return true
+    return reminder.mode === 'later' && reminder.remindAt > Date.now()
+  }
+
   function available(info) {
+    const version = info?.version || ''
     update({
       status: 'available',
       message: '',
-      version: info?.version || '',
+      version,
       releaseName: info?.releaseName || '',
       releaseNotes: typeof info?.releaseNotes === 'string' ? info.releaseNotes.slice(0, 12000) : '',
+      reminderSuppressed: isReminderSuppressed(version),
       percent: 0
     })
+  }
+
+  function setReminder(mode) {
+    const version = state.version
+    if (!version || state.status !== 'available') return { ...state }
+
+    let reminder = { ...DEFAULT_REMINDER }
+    let message = `已恢复 v${version} 的更新提醒。`
+    let reminderSuppressed = false
+    if (mode === 'skip') {
+      reminder = { mode, version, remindAt: 0 }
+      message = `已跳过 v${version} 的自动提醒，仍可手动检查更新。`
+      reminderSuppressed = true
+    } else if (mode === 'later') {
+      reminder = { mode, version, remindAt: Date.now() + REMIND_LATER_MS }
+      message = `已设置 v${version} 在 7 天后再次提醒。`
+      reminderSuppressed = true
+    } else if (mode !== 'normal') {
+      return { ...state }
+    }
+
+    writeConfig({ ...readConfig(), updateReminder: reminder })
+    update({ reminder, reminderSuppressed, message })
+    return { ...state }
   }
 
   function friendlyError(error) {
@@ -61,7 +116,7 @@ function createUpdateManager({ app, autoUpdater, ipcMain, platform = process.pla
     return `更新检测失败：${text.split('\n')[0].slice(0, 240)}`
   }
 
-  async function check() {
+  async function check(manual = false) {
     if (!app.isPackaged) return { ...state }
     if (['downloading', 'downloaded', 'installing'].includes(state.status)) return { ...state }
     if (checking) return checking
@@ -69,6 +124,8 @@ function createUpdateManager({ app, autoUpdater, ipcMain, platform = process.pla
       update({ status: 'checking', message: '' })
       try {
         await autoUpdater.checkForUpdates()
+        // 自动启动检查遵循用户的跳过/延后选择；手动检查始终展示检测结果。
+        if (manual && state.status === 'available') update({ reminderSuppressed: false })
       } catch (error) {
         update({ status: 'error', message: friendlyError(error) })
       } finally {
@@ -127,7 +184,8 @@ function createUpdateManager({ app, autoUpdater, ipcMain, platform = process.pla
   })
 
   ipcMain.handle('muse:updates:getState', () => ({ ...state }))
-  ipcMain.handle('muse:updates:check', check)
+  ipcMain.handle('muse:updates:check', () => check(true))
+  ipcMain.handle('muse:updates:setReminder', (_, mode) => setReminder(mode))
   ipcMain.handle('muse:updates:download', download)
   ipcMain.handle('muse:updates:install', () => install())
 
@@ -136,13 +194,14 @@ function createUpdateManager({ app, autoUpdater, ipcMain, platform = process.pla
     check,
     download,
     install,
+    setReminder,
     start(getWindow) {
       windowGetter = getWindow
       if (!app.isPackaged) return
-      const timer = setTimeout(check, CHECK_DELAY_MS)
+      const timer = setTimeout(() => check(false), CHECK_DELAY_MS)
       timer.unref()
     }
   }
 }
 
-module.exports = { RELEASES_URL, CHECK_DELAY_MS, canAutoInstall, createUpdateManager }
+module.exports = { RELEASES_URL, CHECK_DELAY_MS, REMIND_LATER_MS, canAutoInstall, createUpdateManager }

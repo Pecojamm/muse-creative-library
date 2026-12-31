@@ -10,6 +10,8 @@ export const updateState = reactive({
   releaseName: '',
   releaseNotes: '',
   releaseUrl: 'https://github.com/Pecojamm/muse-creative-library/releases',
+  reminder: { mode: 'normal', version: '', remindAt: 0 },
+  reminderSuppressed: false,
   percent: 0,
   transferred: 0,
   total: 0,
@@ -20,13 +22,16 @@ const dismissed = reactive({ available: false })
 let stopListening = null
 
 export const updateDialogVisible = computed(() => {
-  if (updateState.status === 'available') return !dismissed.available
+  if (updateState.status === 'available') return !dismissed.available && !updateState.reminderSuppressed
   return ['downloading', 'downloaded', 'installing', 'mac-download'].includes(updateState.status)
 })
 
 export function applyUpdateState(next) {
   if (!next) return
-  if (next.status === 'available' && updateState.status !== 'available') dismissed.available = false
+  if (next.status === 'available' && (updateState.status !== 'available' || next.reminderSuppressed === false)) {
+    dismissed.available = false
+  }
+  if (next.status === 'available' && next.reminderSuppressed) dismissed.available = true
   Object.assign(updateState, next)
 }
 
@@ -47,9 +52,15 @@ export function destroyUpdateService() {
 
 export async function checkForUpdates() {
   if (window.museElectron?.checkForUpdates) {
+    dismissed.available = false
     applyUpdateState({ status: 'checking', message: '正在连接 GitHub 检查新版本…' })
     applyUpdateState(await window.museElectron.checkForUpdates())
   }
+}
+
+export async function setUpdateReminder(mode) {
+  if (!window.museElectron?.setUpdateReminder) return
+  applyUpdateState(await window.museElectron.setUpdateReminder(mode))
 }
 
 export async function downloadUpdate() {

@@ -5,20 +5,11 @@
  */
 import { onMounted, onBeforeUnmount, ref, computed, watch, nextTick, defineAsyncComponent } from 'vue'
 import { useLibraryStore } from './stores/libraryStore.js'
-import { localBackup } from './services/localBackupService.js'
 import { saveSnapshot, restoreFromSnapshot } from './services/librarySnapshotService.js'
 import { initUpdateService, destroyUpdateService } from './services/updateService.js'
 import UpdateDialogs from './components/UpdateDialogs.vue'
-import storage from './services/storageService.js'
 import theme, { THEMES } from './services/themeService.js'
-import {
-  exportItemsToMarkdown,
-  downloadMarkdown,
-  exportBackupJSON,
-  readBackupFile,
-  restoreBackup
-} from './services/exportService.js'
-import { resolveAssetURL } from './services/fileAssetService.js'
+import { exportItemsToMarkdown, downloadMarkdown } from './services/exportService.js'
 import ViewSwitcher from './components/ViewSwitcher.vue'
 import SavedViews from './components/SavedViews.vue'
 import BatchToolbar from './components/BatchToolbar.vue'
@@ -41,9 +32,6 @@ const wizardOpen = ref(false)
 // 主界面拖入的待入库视频文件：打开向导时作为 initialFile 传入 AddWizard
 const wizardFile = ref(null)
 const paletteOpen = ref(false)
-const importInput = ref(null)
-const importing = ref(false)
-const lastBackupAt = ref(localBackup.getLastBackupTime())
 const moreOpen = ref(false)
 const isDark = ref(false)
 const themeChanging = ref(false)
@@ -58,7 +46,15 @@ function showToast(text, duration = 5000) {
 
 onMounted(async () => {
   await initUpdateService()
-  const [currentTheme] = await Promise.all([theme.initTheme(), store.init()])
+  let currentTheme
+  try {
+    ;[currentTheme] = await Promise.all([theme.initTheme(), store.init()])
+  } catch (error) {
+    console.error('素材库初始化失败：', error)
+    showToast('素材库打开失败，请关闭其他 Muse 窗口后重新启动', 10000)
+    booting.value = false
+    return
+  }
   isDark.value = currentTheme === THEMES.DARK ||
     (currentTheme === THEMES.SYSTEM && window.matchMedia('(prefers-color-scheme: dark)').matches)
 
@@ -82,11 +78,6 @@ onMounted(async () => {
   booting.value = false
   await nextTick()
   viewTransitionEnabled.value = true
-
-  // 启动每周自动备份检查（首次进入页面时触发）
-  localBackup.checkAndRun(store.items, store.collections, () => {
-    lastBackupAt.value = localBackup.getLastBackupTime()
-  })
 
   // 全局 Ctrl+K 打开命令面板
   window.addEventListener('keydown', onGlobalKeydown)
@@ -226,59 +217,6 @@ function exportMarkdown() {
   const date = new Date().toISOString().slice(0, 10)
   downloadMarkdown(md, `muse-export-${date}.md`)
 }
-
-function exportJSON() {
-  exportBackupJSON(store.items, store.collections, store.defaultTags)
-}
-
-function triggerAutoBackup() {
-  localBackup.forceRun(store.items, store.collections, () => {
-    lastBackupAt.value = localBackup.getLastBackupTime()
-    alert('已生成自动备份文件')
-  })
-}
-
-async function onImportFile(event) {
-  const file = event.target.files?.[0]
-  if (!file) return
-  importing.value = true
-  try {
-    const { items, collections, defaultTags } = await readBackupFile(file)
-    if (items.length === 0 && Object.keys(collections).length === 0) {
-      alert('备份文件为空或格式不正确')
-      return
-    }
-
-    // 检查本地文件资产是否存在
-    const missingAssets = []
-    for (const item of items) {
-      const lp = item.content?.localPath
-      if (lp && lp.startsWith('assets/')) {
-        const url = await resolveAssetURL(lp).catch(() => '')
-        if (!url) missingAssets.push(lp)
-      }
-    }
-    let confirmed = true
-    if (missingAssets.length > 0) {
-      confirmed = confirm(
-        `检测到 ${missingAssets.length} 个本地媒体文件在 assets/ 目录中不存在，这些素材可能无法预览。\n\n是否仍要继续恢复？（建议先把原 assets 文件夹一并复制到当前项目目录后再恢复）`
-      )
-    }
-    if (!confirmed) return
-
-    confirmed = confirm(
-      `即将恢复 ${items.length} 条素材。恢复会覆盖当前库中的所有数据，是否继续？`
-    )
-    if (!confirmed) return
-    await restoreBackup(items, collections, storage, store, defaultTags)
-    alert(`恢复完成，共导入 ${items.length} 条素材`)
-  } catch (e) {
-    alert(e.message || '导入失败')
-  } finally {
-    importing.value = false
-    if (importInput.value) importInput.value.value = ''
-  }
-}
 </script>
 
 <template>
@@ -290,7 +228,15 @@ async function onImportFile(event) {
     @drop.prevent="onGlobalDrop"
   >
     <header class="topbar">
-      <img class="brand-icon" src="/assets/muse-icon.svg" alt="Muse" />
+      <button
+        type="button"
+        class="brand-home"
+        title="返回素材库"
+        aria-label="返回素材库"
+        @click="store.currentView = 'gallery'"
+      >
+        <img class="brand-icon" src="/assets/muse-icon.svg" alt="" />
+      </button>
       <div class="search-wrap">
         <span class="search-icon">⌕</span>
         <input
@@ -321,31 +267,22 @@ async function onImportFile(event) {
         >
           {{ isDark ? '☾' : '☀' }}
         </button>
-        <button class="btn ghost icon-btn" @click="store.currentView = 'settings'" :disabled="importing" title="设置">⚙</button>
-        <button class="btn ghost wide-only" @click="exportMarkdown" :disabled="importing" title="导出 Markdown 文档">导出 Markdown</button>
-        <button class="btn ghost wide-only" @click="exportJSON" :disabled="importing" title="导出 JSON 备份">备份 JSON</button>
-        <button class="btn ghost mid-only" @click="triggerAutoBackup" :disabled="importing" title="上次自动备份：{{ lastBackupAt }}">立即备份</button>
-        <label class="btn ghost import-label" :class="{ disabled: importing }" title="恢复 JSON">
-          <input ref="importInput" type="file" accept="application/json,.json" @change="onImportFile" />
-          <span class="label-text">{{ importing ? '恢复中…' : '恢复 JSON' }}</span>
-        </label>
+        <button class="btn ghost icon-btn" @click="store.currentView = 'settings'" title="设置">⚙</button>
+        <button class="btn ghost wide-only" @click="exportMarkdown" title="导出当前筛选素材为 Markdown 文档">导出素材列表</button>
         <button
           class="btn ghost"
           :class="{ active: store.batchMode }"
           @click="store.batchMode = !store.batchMode"
-          :disabled="importing"
         >
           {{ store.batchMode ? '退出批量' : '批量管理' }}
         </button>
-        <button class="btn ghost" @click="wizardOpen = true" :disabled="importing">+ 添加素材</button>
+        <button class="btn ghost" @click="wizardOpen = true">+ 添加素材</button>
         <div class="more-menu" :class="{ open: moreOpen }">
           <button class="btn ghost more-toggle" title="更多操作" @click="moreOpen = !moreOpen">⋮</button>
           <Transition name="dropdown-pop">
             <div v-if="moreOpen" class="more-dropdown" @click="moreOpen = false">
-              <button class="btn ghost" @click="exportMarkdown" :disabled="importing">导出 Markdown</button>
-              <button class="btn ghost" @click="exportJSON" :disabled="importing">备份 JSON</button>
-              <button class="btn ghost" @click="triggerAutoBackup" :disabled="importing">立即备份</button>
-              <button class="btn ghost" @click="store.currentView = 'settings'" :disabled="importing">设置</button>
+              <button class="btn ghost" @click="exportMarkdown">导出素材列表</button>
+              <button class="btn ghost" @click="store.currentView = 'settings'">设置</button>
             </div>
           </Transition>
         </div>
@@ -428,6 +365,16 @@ async function onImportFile(event) {
   min-width: 0;
   border-bottom: 1px solid var(--border);
   flex: none;
+}
+.brand-home {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
 }
 .brand-icon {
   width: 28px;

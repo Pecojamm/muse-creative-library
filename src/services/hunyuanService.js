@@ -9,15 +9,57 @@ import { createEmptyAttributes, isUnlabeled, mergeAttributes } from '../models/I
 
 export const DEFAULT_HUNYUAN_MODEL = 'hy4-flash'
 export const DEFAULT_HUNYUAN_BASE_URL = 'https://tokenhub.tencentmaas.com/v1'
+export const TIMI_AI_BASE_URL = 'http://api.timiai.woa.com/ai_api_manage/llmproxy'
+export const DEFAULT_TIMI_AI_MODEL = 'claude-sonnet-4.6'
 export const DEFAULT_TOKEN_BUDGET = 1000000
 export const HUNYUAN_MODELS = [
   { id: 'hy4', label: 'HY4' },
   { id: 'hy4-flash', label: 'HY4-flash' }
 ]
+/** TIMI AI 平台模型众多，精选常用文本对话模型；其余可通过「刷新模型列表」获取。 */
+export const TIMI_AI_MODELS = [
+  { id: DEFAULT_TIMI_AI_MODEL, label: 'Claude Sonnet 4.6' },
+  { id: 'claude-opus-4.6', label: 'Claude Opus 4.6' },
+  { id: 'claude-sonnet-4.5', label: 'Claude Sonnet 4.5' },
+  { id: 'claude-haiku-4.5', label: 'Claude Haiku 4.5' },
+  { id: 'claude-sonnet-5', label: 'Claude Sonnet 5' },
+  { id: 'claude-opus-5', label: 'Claude Opus 5' },
+  { id: 'gpt-5.4', label: 'GPT-5.4' },
+  { id: 'gpt-5.4-mini', label: 'GPT-5.4 mini' },
+  { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' },
+  { id: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' },
+  { id: 'glm-5.3-flash', label: 'GLM-5.3 Flash' },
+  { id: 'glm-5.4', label: 'GLM-5.4' },
+  { id: 'kimi-k2.6', label: 'Kimi K2.6' },
+  { id: 'qwen3.5-plus', label: 'Qwen3.5 Plus' },
+  { id: 'gemini-3.1-pro-preview-stb', label: 'Gemini 3.1 Pro' },
+  { id: 'gemini-3.5-flash-bft', label: 'Gemini 3.5 Flash' },
+  { id: 'hy4', label: 'HY4' },
+  { id: 'hy4-flash', label: 'HY4-flash' }
+]
 export const HUNYUAN_BASE_URLS = [
   { id: DEFAULT_HUNYUAN_BASE_URL, label: '普通混元 API（TokenHub）' },
-  { id: 'https://tokenlink.woa.com/openapi/v1', label: 'TokenLink（司内）' }
+  { id: 'https://tokenlink.woa.com/openapi/v1', label: 'TokenLink（司内）' },
+  { id: TIMI_AI_BASE_URL, label: 'TIMI AI（司内）' }
 ]
+
+export function isTimiaiBaseUrl(baseUrl) {
+  return String(baseUrl || '').replace(/\/+$/, '') === TIMI_AI_BASE_URL
+}
+
+/** 接入方式决定可用模型；TIMI AI 合并本机缓存的网关模型列表。 */
+export function modelsForBaseUrl(baseUrl, timiaiModels = []) {
+  if (!isTimiaiBaseUrl(baseUrl)) return HUNYUAN_MODELS
+  const seen = new Set()
+  return [...TIMI_AI_MODELS, ...timiaiModels]
+    .filter((item) => {
+      const id = typeof item === 'string' ? item : item?.id
+      if (!id || seen.has(id)) return false
+      seen.add(id)
+      return true
+    })
+    .map((item) => typeof item === 'string' ? { id: item, label: item } : item)
+}
 
 export function emptyHunyuanUsage() {
   return {
@@ -44,7 +86,8 @@ export async function getHunyuanSettings() {
       tokenBudget: DEFAULT_TOKEN_BUDGET,
       usage: emptyHunyuanUsage(),
       hasApiKey: false,
-      apiKeyPreview: ''
+      apiKeyPreview: '',
+      timiaiModels: []
     }
   }
   return window.museElectron.getHunyuanSettings()
@@ -53,6 +96,12 @@ export async function getHunyuanSettings() {
 export async function saveHunyuanSettings(payload) {
   if (!isElectron()) throw new Error('混元配置目前仅在 Muse 桌面版中可用')
   return window.museElectron.setHunyuanSettings(payload)
+}
+
+/** 从 TIMI AI 网关实时拉取可用模型，结果缓存在本机配置中。 */
+export async function refreshTimiaiModels() {
+  if (!isElectron()) throw new Error('模型列表刷新目前仅在 Muse 桌面版中可用')
+  return window.museElectron.refreshTimiaiModels()
 }
 
 export async function resetHunyuanUsage() {
@@ -66,18 +115,27 @@ export function onHunyuanProgress(callback) {
   return window.museElectron.onHunyuanProgress(callback)
 }
 
-export async function requestHunyuan(payload, onProgress) {
+export async function requestHunyuan(payload, onProgress, { signal } = {}) {
   if (!isElectron()) return { ok: false, error: '混元分析目前仅在 Muse 桌面版中可用' }
   const requestId = globalThis.crypto?.randomUUID?.() ||
     `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
   const unsubscribe = onHunyuanProgress((progress) => {
     if (progress?.requestId === requestId) onProgress?.(progress)
   })
+  const cancel = () => {
+    window.museElectron.cancelHunyuanRequest?.(requestId).catch(() => {})
+  }
+  signal?.addEventListener('abort', cancel, { once: true })
+  if (signal?.aborted) cancel()
   try {
-    return await window.museElectron.hunyuanRequest({ ...payload, requestId })
+    const result = await window.museElectron.hunyuanRequest({ ...payload, requestId })
+    return signal?.aborted ? { ...result, ok: false, cancelled: true, requestId } : result
   } catch (error) {
-    return { ok: false, error: error?.message || '混元请求失败，请稍后重试', requestId }
+    return signal?.aborted
+      ? { ok: false, cancelled: true, error: '已停止本次 AI 分析', requestId }
+      : { ok: false, error: error?.message || '混元请求失败，请稍后重试', requestId }
   } finally {
+    signal?.removeEventListener('abort', cancel)
     unsubscribe()
   }
 }
@@ -726,6 +784,9 @@ export default {
   getHunyuanSettings,
   saveHunyuanSettings,
   resetHunyuanUsage,
+  refreshTimiaiModels,
+  isTimiaiBaseUrl,
+  modelsForBaseUrl,
   onHunyuanProgress,
   requestHunyuan,
   testHunyuanConnection,

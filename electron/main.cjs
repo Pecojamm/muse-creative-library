@@ -12,7 +12,18 @@ registerDouyinIpc({ getAssetBasePath })
 registerBilibiliIpc({ getAssetBasePath })
 
 let mainWindow = null
-const updateManager = createUpdateManager({ app, autoUpdater, ipcMain })
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
+if (!hasSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  })
+}
+const updateManager = createUpdateManager({ app, autoUpdater, ipcMain, readConfig, writeConfig })
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'muse-config.json')
@@ -176,9 +187,12 @@ async function createWindow() {
   }
 }
 
-updateManager.start(() => mainWindow)
+if (hasSingleInstanceLock) {
+  updateManager.start(() => mainWindow)
+}
 
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) return
   await createWindow()
 })
 
@@ -256,31 +270,9 @@ ipcMain.handle('muse:readAssetFile', async (_, absolutePath) => {
   return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)
 })
 
-// ---- 迁移包导出/导入（主进程负责打 zip 与解 zip，避免渲染进程直接操作 fs） ----
+// ---- 迁移包导出/导入（压缩任务放到工作线程，避免阻塞桌面主进程） ----
 
-ipcMain.handle('muse:exportMigration', async (_, { backupJson }) => {
-  const JSZip = require(path.join(__dirname, '..', 'node_modules', 'jszip'))
-  const zip = new JSZip()
-  zip.file('muse-backup.json', backupJson)
-
-  const assetDir = getAssetBasePath()
-  async function addDirToZip(dirPath, zipFolder) {
-    if (!fs.existsSync(dirPath)) return
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true })
-    for (const entry of entries) {
-      const fullPath = path.join(dirPath, entry.name)
-      if (entry.isDirectory()) {
-        await addDirToZip(fullPath, zipFolder.folder(entry.name))
-      } else {
-        zipFolder.file(entry.name, fs.readFileSync(fullPath))
-      }
-    }
-  }
-  if (fs.existsSync(assetDir)) {
-    await addDirToZip(assetDir, zip.folder('assets'))
-  }
-
-  const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+ipcMain.handle('muse:exportMigration', async (event, { backupJson }) => {
   const dateStr = new Date().toISOString().slice(0, 10)
   const result = await dialog.showSaveDialog(mainWindow, {
     title: '保存迁移包',
@@ -288,8 +280,45 @@ ipcMain.handle('muse:exportMigration', async (_, { backupJson }) => {
     filters: [{ name: 'Zip 压缩包', extensions: ['zip'] }]
   })
   if (result.canceled || !result.filePath) return null
-  fs.writeFileSync(result.filePath, buffer)
-  return result.filePath
+
+  const { Worker } = require('worker_threads')
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, 'migrationWorker.cjs'), {
+      workerData: {
+        backupJson,
+        assetDir: getAssetBasePath(),
+        targetPath: result.filePath
+      }
+    })
+    let settled = false
+
+    worker.on('message', (message) => {
+      if (message.type === 'progress') {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('muse:migrationProgress', message)
+        }
+        return
+      }
+      if (message.type === 'done') {
+        settled = true
+        resolve(message.targetPath)
+      } else if (message.type === 'error') {
+        settled = true
+        reject(new Error(message.message))
+      }
+    })
+    worker.on('error', (error) => {
+      settled = true
+      reject(error)
+    })
+    worker.on('exit', (code) => {
+      if (!settled && code !== 0) {
+        reject(new Error(`迁移打包线程异常退出（${code}）`))
+      } else if (!settled) {
+        reject(new Error('迁移打包未完成，请重试'))
+      }
+    })
+  })
 })
 
 ipcMain.handle('muse:importMigration', async (_, zipBuffer) => {

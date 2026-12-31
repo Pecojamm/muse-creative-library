@@ -199,15 +199,21 @@ function extractPageMetadata() {
 
   if (aweme) {
     const video = aweme.video || {}
-    const coverList = video.cover?.url_list || video.cover?.urlList ||
-      video.origin_cover?.url_list || video.origin_cover?.urlList || video.originCover?.urlList ||
-      video.dynamic_cover?.url_list || video.dynamic_cover?.urlList || []
+    const coverList = video.origin_cover?.url_list || video.origin_cover?.urlList || video.originCover?.urlList || []
+    const normalCoverList = video.cover?.url_list || video.cover?.urlList || []
+    const dynamicCoverList = video.dynamic_cover?.url_list || video.dynamic_cover?.urlList || []
     const domPoster = clean(
       document.querySelector('video')?.poster ||
       detail?.querySelector('img')?.src ||
       document.querySelector('[data-e2e="video-detail"] img')?.src ||
       meta('og:image') || ''
     )
+    const isVideoCover = (value) => {
+      const url = clean(value)
+      return /^https?:\/\//i.test(url) && !/user_declaration|user-declaration|default[_-]avatar|avatar[_-]default/i.test(url)
+    }
+    const cover = [...coverList, ...normalCoverList, ...dynamicCoverList, video.poster, domPoster]
+      .map(clean).find(isVideoCover) || ''
     const music = aweme.music || aweme.musicInfo || video.music || video.musicInfo || {}
     const musicTitle = clean(music.title || music.music_name || music.musicName || music.song_name || music.songName || '')
     const musicAuthor = clean(music.author || music.author_name || music.authorName || music.singer || '')
@@ -228,7 +234,7 @@ function extractPageMetadata() {
       title: clean(aweme.desc || video.desc || aweme.itemTitle || ''),
       description: clean(aweme.desc || video.desc || aweme.caption || ''),
       tags: unique(textExtra.map((tag) => tag.hashtag_name || tag.hashtagName || tag.tagName || tag.name)),
-      cover: coverList[0] || video.poster || domPoster,
+      cover,
       author: clean(author.nickname || author.unique_id || author.uniqueId || ''),
       audio: unique([musicTitle, musicAuthor]).join(' — '),
       comments: comments.slice(0, 5),
@@ -489,6 +495,8 @@ async function downloadCover(url, fileName, getAssetBasePath) {
     const buffer = Buffer.from(await response.arrayBuffer())
     const image = nativeImage.createFromBuffer(buffer)
     if (image.isEmpty()) throw new Error('封面图片无法解码')
+    const { width, height } = image.getSize()
+    if (width < 160 || height < 160) throw new Error(`封面尺寸过小（${width}×${height}），已按占位图处理`)
     const localPath = saveCover(image.toJPEG(86), fileName, getAssetBasePath)
     return { ok: true, localPath }
   } catch (error) {
@@ -518,9 +526,12 @@ async function downloadCover(url, fileName, getAssetBasePath) {
         const base64 = await win.webContents.executeJavaScript(`(() => {
           const img = document.querySelector('img')
           if (!img) return null
+          const width = img.naturalWidth || img.width
+          const height = img.naturalHeight || img.height
+          if (width < 160 || height < 160) throw new Error('封面尺寸过小，已按占位图处理')
           const canvas = document.createElement('canvas')
-          canvas.width = img.naturalWidth || img.width
-          canvas.height = img.naturalHeight || img.height
+          canvas.width = width
+          canvas.height = height
           canvas.getContext('2d').drawImage(img, 0, 0)
           return canvas.toDataURL('image/jpeg', 0.85)
         })()`)
@@ -552,4 +563,4 @@ function registerDouyinIpc({ getAssetBasePath }) {
   })
 }
 
-module.exports = { registerDouyinIpc, fetchDouyinPage, guardHiddenWindow, captureMiddleFrame, extractPageMetadata }
+module.exports = { registerDouyinIpc, fetchDouyinPage, guardHiddenWindow, captureMiddleFrame, extractPageMetadata, downloadCover }

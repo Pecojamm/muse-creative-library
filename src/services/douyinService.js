@@ -2,8 +2,10 @@
  * douyinService —— 抖音链接资料解析（Electron 桌面版专用）
  *
  * 只采集 AI 打标需要的资料：标题、话题、作者、简介、音频、前 5 条评论、合集。
- * 主进程同时尝试截取视频时长中点；失败时才下载平台默认封面。
+ * 素材封面优先沿用平台原始视频封面；主进程提取的中点画面保留作备用和 AI 分析资料。
  */
+
+import { isUsablePlatformCoverUrl, selectPlatformCover } from '../utils/videoCover.js'
 
 export function canFetchDouyin() {
   return typeof window !== 'undefined' && !!window.museElectron?.fetchDouyinInfo
@@ -59,8 +61,8 @@ export async function fetchDouyinMetadata(url, opts = {}) {
       title,
       description: String(res.description || res.title || '').trim(),
       tags,
-      cover: res.cover || '',
-      coverLocal: res.middleFrameLocal || '',
+      cover: isUsablePlatformCoverUrl(res.cover) ? res.cover : '',
+      coverLocal: res.coverLocal || '',
       middleFrameLocal: res.middleFrameLocal || '',
       middleFrameTime: Number(res.middleFrameTime || 0),
       middleFrameError: res.middleFrameError || '',
@@ -85,6 +87,10 @@ export async function fetchDouyinMetadata(url, opts = {}) {
         result.coverError = error?.message || result.middleFrameError || '默认封面下载失败'
         console.warn('默认封面下载失败，保留远程 URL：', error)
       }
+    }
+    if (!result.coverLocal && result.middleFrameLocal) {
+      result.coverLocal = selectPlatformCover(result)
+      result.coverError = ''
     } else if (!result.coverLocal) {
       result.coverError = result.middleFrameError || '未获取到可用封面'
     }

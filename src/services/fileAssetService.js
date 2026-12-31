@@ -186,6 +186,56 @@ export async function resolveAssetURL(localPath) {
 }
 
 /**
+ * 首帧加载后立即生成轻量预览，不等完整文件复制与中点截帧完成。
+ * 仅用于入库过程中的即时反馈，正式封面仍由后续流程写入。
+ */
+export async function captureVideoFirstFrame(videoFile) {
+  return new Promise((resolve, reject) => {
+    const video = document.createElement('video')
+    const url = URL.createObjectURL(videoFile)
+    video.muted = true
+    video.playsInline = true
+    video.preload = 'auto'
+    let settled = false
+    const timeout = setTimeout(() => finish(new Error('视频首帧预览超时')), 5000)
+    function cleanup() {
+      clearTimeout(timeout)
+      URL.revokeObjectURL(url)
+      video.removeEventListener('loadeddata', onLoaded)
+      video.removeEventListener('error', onError)
+      video.pause()
+    }
+    function finish(error, poster = '') {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (error) reject(error)
+      else resolve(poster)
+    }
+    function onLoaded() {
+      try {
+        const width = video.videoWidth || 1280
+        const height = video.videoHeight || 720
+        const scale = Math.min(1, 640 / Math.max(width, height))
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(width * scale))
+        canvas.height = Math.max(1, Math.round(height * scale))
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height)
+        finish(null, canvas.toDataURL('image/jpeg', 0.76))
+      } catch (error) {
+        finish(error)
+      }
+    }
+    function onError() {
+      finish(new Error('视频首帧无法解析'))
+    }
+    video.addEventListener('loadeddata', onLoaded)
+    video.addEventListener('error', onError)
+    video.src = url
+  })
+}
+
+/**
  * 提取本地视频中点画面及可确定的元数据，不读取完整音轨或假装分析完整视频。
  * @returns {Promise<{poster:string,duration:number,middleFrameTime:number,width:number,height:number}>}
  */

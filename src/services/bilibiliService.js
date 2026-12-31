@@ -1,4 +1,6 @@
 /** B 站链接资料解析，输出与抖音服务一致，供统一 AI 打标工作流使用。 */
+import { selectPlatformCover } from '../utils/videoCover.js'
+
 export function isBilibiliUrl(url) {
   try {
     const host = new URL(url).hostname.toLowerCase()
@@ -25,7 +27,7 @@ export async function fetchBilibiliMetadata(url) {
       description: String(res.description || res.title || '').trim(),
       tags: Array.isArray(res.tags) ? res.tags.filter(Boolean) : [],
       cover: res.cover || '',
-      coverLocal: res.middleFrameLocal || res.coverLocal || '',
+      coverLocal: selectPlatformCover(res),
       middleFrameLocal: res.middleFrameLocal || '',
       middleFrameTime: Number(res.middleFrameTime || 0),
       middleFrameError: res.middleFrameError || '',
